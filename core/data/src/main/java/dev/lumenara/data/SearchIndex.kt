@@ -93,32 +93,62 @@ internal suspend fun Wp19SearchDao.wp19SelectiveGram(query: String): Long? {
     return selected
 }
 
+internal data class Wp19BackfillBatch(val rows: Int, val rowWorkMillis: Long, val done: Boolean)
+
 /** No row work at database open. Cursor and postings commit together, including an empty tail.
  * New/changed rows behind the cursor are indexed by the transactional LibraryDao writers.
  */
-class Wp19SearchBackfill(private val db: LibraryDb) {
+class Wp19SearchBackfill internal constructor(
+    private val dao: Wp19SearchDao,
+    private val transaction: suspend (suspend () -> Wp19BackfillBatch?) -> Wp19BackfillBatch?,
+    private val clockMillis: () -> Long,
+    private val log: (String) -> Unit,
+) {
+    constructor(db: LibraryDb) : this(db.library(), { block -> db.withTransaction { block() } },
+        SystemClock::elapsedRealtime, StartupPerf::searchBackfill)
+
+    internal var lastBatchRowWorkMillis: Long = 0
+        private set
+    // Counts/timings cover committed work in this worker session, excluding idle-gate waits.
+    private var processed = 0L
+    private var elapsed = 0L
+
     suspend fun runBatch(limit: Int = 16, timeBudgetMs: Long = 20): Boolean {
         require(limit in 1..64 && timeBudgetMs > 0)
-        val start = SystemClock.elapsedRealtime()
-        return db.withTransaction {
-            val dao = db.library()
+        val start = clockMillis()
+        val result = transaction {
             val state = dao.wp19State() ?: Wp19SearchState()
-            if (state.done) return@withTransaction false
+            if (state.done) return@transaction null
             val rows = dao.wp19Seeds(state.cursor, limit)
             if (rows.isEmpty()) {
                 dao.wp19SaveState(state.copy(done = true))
-                return@withTransaction false
+                return@transaction Wp19BackfillBatch(0, 0, true)
             }
+            // Acquisition and seed-query latency must not consume the row-work allowance.
+            val rowStart = clockMillis()
             var cursor = state.cursor
+            var count = 0
             for (row in rows) {
                 currentCoroutineContext().ensureActive()
                 dao.wp19Index(row.id, row.search)
                 cursor = row.id
-                if (SystemClock.elapsedRealtime() - start >= timeBudgetMs) break
+                count++
+                // Soft cap: finish the current row, then return to the maintenance gate.
+                if (clockMillis() - rowStart >= timeBudgetMs) break
             }
+            val rowWorkMillis = clockMillis() - rowStart
             dao.wp19SaveState(state.copy(cursor = cursor))
-            true
-        }.also { StartupPerf.duration("wp19_search_backfill_batch", SystemClock.elapsedRealtime() - start) }
+            Wp19BackfillBatch(count, rowWorkMillis, false)
+        }
+        lastBatchRowWorkMillis = result?.rowWorkMillis ?: 0
+        if (result == null) return false // Already ready; do not repeat completion telemetry.
+        val millis = clockMillis() - start // Includes state save and commit, unlike row-work time.
+        processed += result.rows
+        elapsed += millis
+        log("wp19_search_backfill_batch rows=${result.rows} ms=$millis " +
+            "processed=$processed rowMs=${result.rowWorkMillis} done=${result.done}")
+        if (result.done) log("wp19_search_backfill_done rows=$processed ms=$elapsed")
+        return !result.done
     }
 }
 

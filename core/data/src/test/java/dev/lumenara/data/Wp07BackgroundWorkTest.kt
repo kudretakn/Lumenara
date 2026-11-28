@@ -169,14 +169,27 @@ class Wp07BackgroundWorkTest {
         assertTrue(ran)
     }
 
-    @Test fun slowTransactionsReduceTheNextBatchAndNeverGrowBeyondThirtyTwoRows() {
+    @Test fun slowTransactionsReduceTheNextBatchWithoutCollapsingBelowEightRows() {
         val budget = Wp07BatchBudget()
         assertEquals(16, budget.limit)
         budget.record(50)
         assertEquals(8, budget.limit)
         repeat(10) { budget.record(100) }
-        assertEquals(1, budget.limit)
+        assertEquals(8, budget.limit)
         repeat(100) { budget.record(1) }
         assertEquals(32, budget.limit)
+    }
+
+    @Test fun miBoxBatchTimesKeepTheSearchRowCapBetweenEightAndSixteen() {
+        val budget = Wp07BatchBudget(maximumLimit = 16)
+        repeat(100) {
+            for (millis in listOf(13L, 25L, 40L)) {
+                budget.record(millis)
+                assertTrue(budget.limit in 8..16)
+            }
+        }
+        assertEquals(8, budget.limit)
+        repeat(100) { budget.record(1) }
+        assertEquals(16, budget.limit)
     }
 }

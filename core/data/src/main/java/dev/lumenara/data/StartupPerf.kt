@@ -8,6 +8,9 @@ import kotlinx.coroutines.flow.flow
 
 /** Call sites use fixed phase names only, never titles, IDs, credentials or addresses. */
 internal object StartupPerf {
+    fun searchBackfill(message: String) {
+        Log.i("LumenaraPerf", message)
+    }
     fun completed(event: String, millis: Long, total: Long) {
         Log.i("LumenaraPerf", "$event ms=$millis total=$total")
     }
