@@ -7,6 +7,7 @@ import dev.lumenara.data.Item
 import dev.lumenara.data.Transport
 import dev.lumenara.player.api.PlaybackNetwork
 import dev.lumenara.vlc.VlcEngine
+import dev.lumenara.vlc.VlcAdapterOwner
 import kotlinx.coroutines.*
 import kotlinx.coroutines.flow.collect
 import org.videolan.libvlc.MediaPlayer
@@ -14,7 +15,12 @@ import org.videolan.libvlc.util.VLCVideoLayout
 
 /** Owns an attempt from cancellable preparation through native stop and descriptor close. */
 internal class Wp18VlcPlayback(private val context: Context, private val model: LibraryModel) {
-    private val adapter = VlcEngine(context, PlaybackNetwork { Transport.client(it) })
+    private val adapters = VlcAdapterOwner(
+        create = { VlcEngine(context, PlaybackNetwork { Transport.client(it) }) },
+        isRetired = { it.isRetired },
+    )
+    var outputGeneration by mutableIntStateOf(0)
+        private set
     var player by mutableStateOf<MediaPlayer?>(null)
         private set
     var activeMediaId by mutableStateOf<String?>(null)
@@ -46,14 +52,14 @@ internal class Wp18VlcPlayback(private val context: Context, private val model: 
         playbackFocus = null
     }
     suspend fun release() {
-        adapter.release()
+        withContext(NonCancellable) { adapters.release { it.release() } }
         withContext(NonCancellable + Dispatchers.Main.immediate) {
             player = null
             activeMediaId = null
         }
     }
     suspend fun run(item: Item, session: PlaybackOwnership, retry: LiveRetry, layout: VLCVideoLayout,
-        liveUrls: LiveUrlCache, unsupportedLive: (() -> Unit)?) = withContext(Dispatchers.Main.immediate) {
+        layoutGeneration: Int, liveUrls: LiveUrlCache, unsupportedLive: (() -> Unit)?) = withContext(Dispatchers.Main.immediate) {
         // Compose effects can use a test/prefetch dispatcher. Own all session/UI writes on Main.
         requireMainThread()
         session.configureProgress { model.progress(item, it.position, it.duration) }
@@ -65,7 +71,10 @@ internal class Wp18VlcPlayback(private val context: Context, private val model: 
         message = ""
         val playbackScope = this
         android.util.Log.d("LumenaraVlc", "playback waiting for mutex retry=${retry.generation}")
-        adapter.withPlayer {
+        adapters.withAdapter { adapter ->
+            // A waiting attempt may have captured the layout of an adapter that just retired.
+            // Compose publishes a fresh layout and launches its replacement attempt.
+            if (layoutGeneration != outputGeneration) return@withAdapter
             android.util.Log.d("LumenaraVlc", "playback acquired mutex")
             session.awaitInputRelease()
             val inputRelease = session.holdInput()
@@ -169,6 +178,7 @@ internal class Wp18VlcPlayback(private val context: Context, private val model: 
                                         nativePlaying = false
                                     }
                                     MediaPlayer.Event.Vout -> {
+                                        android.util.Log.i("LumenaraVlc", "playback vout count=${event.voutCount} generation=$mediaGeneration")
                                         if (event.voutCount > 0) {
                                             Perf.since("channel", "channel_video_output_ready_vlc")
                                         }
@@ -215,11 +225,10 @@ internal class Wp18VlcPlayback(private val context: Context, private val model: 
                                 if (currentUiVisible()) refreshCurrentUi(p)
                             }
                         }
-                        val needsSurface = !p.vlcVout.areViewsAttached()
                         activeMediaId = item.id
                         mediaGeneration++
                         player = p
-                        if (needsSurface) p.attachViews(surface, null, true, false)
+                        adapter.attachOutput(p, surface)
                         // libVLC may also call play() from its surface-created callback.
                         // Serialize that callback and the initial request on Main.
                         if (session.wantsPlay) focusOwner.play() else focusOwner.pause()
@@ -227,18 +236,19 @@ internal class Wp18VlcPlayback(private val context: Context, private val model: 
                     }
                     // Vout only means output creation. Stats are explicitly enabled by VlcRuntime.
                     // Read native stats off Main, with a fixed bound and attempt-owned cancellation.
-                    val measureFrame = Perf.transitions.zapPending(perfRequest)
                     launch(Dispatchers.IO) {
                         val media = p.media
                         try {
                             repeat(600) {
                                 ensureActive()
-                                if (!measureFrame && watchdog.prepared) return@launch
+                                // Position/audio progress can prepare the watchdog before video
+                                // renders. Every input (also an engine switch) needs its own frame.
                                 if ((media?.stats?.displayedPictures ?: 0) > 0) {
                                     withContext(Dispatchers.Main.immediate) {
                                         requireMainThread()
                                         if (!ownStop && p === player && session.owns(binding, bindingId)) {
                                             watchdog.firstFrame()
+                                            android.util.Log.i("LumenaraVlc", "playback first-frame generation=$mediaGeneration")
                                             Perf.transitions.zapFirstFrame(perfRequest, "vlc")
                                         }
                                     }
@@ -307,7 +317,14 @@ internal class Wp18VlcPlayback(private val context: Context, private val model: 
                             // stop() joins the old native input before its descriptor closes.
                             // Keep the player and SurfaceViews for the next channel/retry.
                             try { adapter.stop() } finally {
-                                withContext(Dispatchers.Main.immediate) { session.releaseInput(inputRelease) }
+                                withContext(Dispatchers.Main.immediate) {
+                                    if (adapter.isRetired) {
+                                        // The worker may still own the old native Surface. Only retirement
+                                        // replaces the layout; healthy zaps retain the renderer and views.
+                                        outputGeneration++
+                                    }
+                                    session.releaseInput(inputRelease)
+                                }
                             }
                         }
                     }
