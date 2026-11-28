@@ -12,3 +12,7 @@ signing.properties
 dist/
 work/
 captures/
+
+# Python bytecode from script tests
+__pycache__/
+*.pyc

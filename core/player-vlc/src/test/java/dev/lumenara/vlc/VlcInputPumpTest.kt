@@ -5,6 +5,8 @@ import java.io.ByteArrayOutputStream
 import java.io.Closeable
 import java.io.IOException
 import java.io.InputStream
+import java.io.PipedInputStream
+import java.io.PipedOutputStream
 import java.util.concurrent.CountDownLatch
 import java.util.concurrent.Executors
 import java.util.concurrent.TimeUnit
@@ -165,12 +167,43 @@ class VlcInputPumpTest {
         val output = object : ByteArrayOutputStream() {
             override fun close() { writerClosed = true }
         }
-        VlcInputPump(ByteArrayInputStream(bytes), Closeable { responseClosed = true }, output,
+        val pump = VlcInputPump(ByteArrayInputStream(bytes), Closeable { responseClosed = true }, output,
             cancelCall = { error("Unexpected cancellation") },
-            onFailure = { throw AssertionError(it) }).run()
+            onFailure = { throw AssertionError(it) })
+        pump.run()
         assertArrayEquals(bytes, output.toByteArray())
         assertTrue(responseClosed)
         assertTrue(writerClosed)
+        assertEquals("pump=finished sourceBytes=20000 pipeBytes=20000 eof=true failed=false", pump.diagnosticState())
+    }
+
+    @Test fun deferredConsumerBackpressuresPumpThenReceivesWholeBodyThroughEof() {
+        val bytes = ByteArray(160_740) { it.toByte() }
+        val writing = CountDownLatch(1)
+        val reader = PipedInputStream(1_024)
+        val writer = object : PipedOutputStream(reader) {
+            override fun write(bytes: ByteArray, offset: Int, length: Int) {
+                writing.countDown()
+                super.write(bytes, offset, length)
+            }
+        }
+        val pump = VlcInputPump(ByteArrayInputStream(bytes), Closeable {}, writer,
+            cancelCall = { error("Unexpected cancellation") }, onFailure = { throw AssertionError(it) })
+        val executor = Executors.newSingleThreadExecutor()
+        try {
+            val worker = executor.submit { pump.run() }
+            assertTrue(writing.await(5, TimeUnit.SECONDS))
+            assertFalse("The writer cannot drain a body larger than the unread pipe", worker.isDone)
+            assertTrue(pump.diagnosticState().contains("pump=pipe-write"))
+            assertTrue(pump.diagnosticState().contains("pipeBytes=0 eof=false"))
+            assertArrayEquals(bytes, reader.readBytes())
+            worker.get(5, TimeUnit.SECONDS)
+            assertEquals("pump=finished sourceBytes=160740 pipeBytes=160740 eof=true failed=false", pump.diagnosticState())
+        } finally {
+            reader.close()
+            writer.close()
+            executor.shutdownNow()
+        }
     }
 
     @Test fun uncancelledReadFailureIsReportedAfterCleanup() {
@@ -184,9 +217,11 @@ class VlcInputPumpTest {
         val output = object : ByteArrayOutputStream() {
             override fun close() { writerClosed = true }
         }
-        VlcInputPump(source, Closeable { responseClosed = true }, output,
+        val pump = VlcInputPump(source, Closeable { responseClosed = true }, output,
             cancelCall = { error("Unexpected cancellation") },
-            onFailure = { reported = it; assertTrue(responseClosed && writerClosed) }).run()
+            onFailure = { reported = it; assertTrue(responseClosed && writerClosed) })
+        pump.run()
         assertSame(failure, reported)
+        assertEquals("pump=finished sourceBytes=0 pipeBytes=0 eof=false failed=true", pump.diagnosticState())
     }
 }

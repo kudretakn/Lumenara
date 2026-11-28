@@ -14,16 +14,26 @@ import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
 import org.videolan.libvlc.Media
 import org.videolan.libvlc.MediaPlayer
+import org.videolan.libvlc.interfaces.IVLCVout
+import org.videolan.libvlc.util.VLCVideoLayout
 
-/** Owns native creation and input teardown. The app serializes attempts with [withPlayer]. */
+/** Owns native creation and input teardown. Attempts must be serialized through [withPlayer] or [VlcAdapterOwner]. */
 class VlcEngine(private val context: Context, private val network: PlaybackNetwork) : PlaybackEngine {
     override val kind = EngineKind.VLC
     private val mutex = Mutex()
-    @Volatile private var player: MediaPlayer? = null
+    private val lifecycle = VlcPlayerState<MediaPlayer, VLCVideoLayout>(
+        checkMain = ::checkThread,
+        areViewsAttached = { it.vlcVout.areViewsAttached() },
+        attachViews = ::attachNativeOutput,
+        detachViews = ::detachNativeOutput,
+        nativePlay = { p -> trace("play") { p.play() } },
+    )
+    private val player get() = lifecycle.player
+    val isRetired get() = lifecycle.retired
     @Volatile private var input: VlcInput? = null
     @Volatile private var operation = "idle"
-    @Volatile private var retired = false
-    private var stopping = false // Main only; UI commands must not enter the retiring native input.
+    private val stopping get() = lifecycle.stopping
+    private var outputCallback: Pair<MediaPlayer, IVLCVout.Callback>? = null // Main only.
     private val mainHandler = Handler(Looper.getMainLooper())
     private val events = VlcEventDispatcher<Event>(
         postToMain = { check(mainHandler.post(it)) { "Main rejected VLC event" } },
@@ -42,7 +52,7 @@ class VlcEngine(private val context: Context, private val network: PlaybackNetwo
     }
 
     /** Cached state only: never query JNI or acquire the playback mutex from a watchdog. */
-    fun diagnosticState() = "engine=VLC operation=$operation player=${player != null} retired=$retired " +
+    fun diagnosticState() = "engine=VLC operation=$operation player=${player != null} retired=$isRetired " +
         "${input?.diagnosticState() ?: "input=none"}"
 
     private inline fun <T> trace(step: String, block: () -> T): T {
@@ -60,17 +70,19 @@ class VlcEngine(private val context: Context, private val network: PlaybackNetwo
 
     suspend fun <T> withPlayer(block: suspend VlcEngine.() -> T): T = mutex.withLock { block() }
 
-    /** Called inside withPlayer; cancellation cannot strand a descriptor or partially installed media. */
+    /** Called inside the owner's mutex; cancellation cannot strand a descriptor or partially installed media. */
     suspend fun open(address: String, allowHttp: Boolean, start: Long, live: Boolean): MediaPlayer =
         withContext(Dispatchers.IO) {
             // A stuck decoder may still own the old Surface. Never attach another native
-            // player to it. Re-entering playback creates a new adapter and layout.
-            if (retired) throw java.io.IOException("VLC engine retired after incomplete stop")
+            // player to it. The session replaces the retired adapter and its layout.
+            if (isRetired) throw java.io.IOException("VLC engine retired after incomplete stop")
             check(input == null)
             val lib = trace("runtime-get") { VlcRuntime.get(context) }
             ensureActive()
-            val p = player ?: trace("player-create") { MediaPlayer(lib).also { player = it } }
-            input = trace("input-open") { VlcInput.openCancellable(context, address, allowHttp, network) }
+            val p = lifecycle.acquire { trace("player-create") { MediaPlayer(lib) } }
+            trace("input-open") {
+                VlcInput.openCancellable(context, address, allowHttp, network).also { input = it }
+            }
             ensureActive()
             val media = Media(lib, checkNotNull(input).descriptor.fileDescriptor)
             try {
@@ -84,8 +96,39 @@ class VlcEngine(private val context: Context, private val network: PlaybackNetwo
     private fun checkThread() {
         check(Looper.myLooper() == Looper.getMainLooper()) { "VLC UI events and commands must run on Main" }
     }
-    override fun play() { checkThread(); if (!stopping) trace("play") { player?.play() } }
-    override fun pause() { checkThread(); if (!stopping) trace("pause") { player?.pause() } }
+    /** Bind the exact input's output on Main before requesting play, independently of Compose focus/layout effects. */
+    fun attachOutput(p: MediaPlayer, layout: VLCVideoLayout) = lifecycle.bindOutput(p, layout)
+
+    private fun attachNativeOutput(p: MediaPlayer, layout: VLCVideoLayout) {
+        checkThread()
+        // AWindow can detach itself on Surface destruction while retaining its VideoHelper.
+        detachNativeOutput(p)
+        val callback = object : IVLCVout.Callback {
+            override fun onSurfacesCreated(vout: IVLCVout) {
+                Log.d("LumenaraVlc", "surface-ready ${diagnosticState()}")
+                lifecycle.surfacesCreated(p)
+            }
+            override fun onSurfacesDestroyed(vout: IVLCVout) { lifecycle.surfacesDestroyed(p) }
+        }
+        outputCallback = p to callback
+        p.vlcVout.addCallback(callback)
+        trace("surface-attach") { p.attachViews(layout, null, true, false) }
+    }
+
+    private fun detachNativeOutput(p: MediaPlayer) {
+        checkThread()
+        outputCallback?.takeIf { it.first === p }?.let {
+            p.vlcVout.removeCallback(it.second)
+            outputCallback = null
+        }
+        p.detachViews()
+    }
+
+    override fun play() = lifecycle.play()
+    override fun pause() {
+        lifecycle.pause()
+        if (!stopping) trace("pause") { player?.pause() }
+    }
     override fun seekTo(position: Long) { checkThread(); if (!stopping) trace("seek") { player?.setTime(position.coerceAtLeast(0)) } }
     override fun snapshot(): EngineSnapshot {
         checkThread()
@@ -93,16 +136,15 @@ class VlcEngine(private val context: Context, private val network: PlaybackNetwo
         return player?.let { EngineSnapshot(it.time, it.length, it.isPlaying) } ?: EngineSnapshot(0, 0, false)
     }
 
-    /** Inside withPlayer. Detach on Main BEFORE stop can hold libVLC's input lock. */
+    /** Inside the owner's mutex. Detach on Main BEFORE stop can hold libVLC's input lock. */
     override suspend fun stop(): Unit = withContext(NonCancellable) {
         val ownedPlayer = player
         val ownedInput = input
         withContext(Dispatchers.Main.immediate) {
-            stopping = true
             setEventListener(null)
             // Cancels AWindow/VideoHelper layout work and SurfaceHolder callbacks. Keep the
             // VLCVideoLayout and its inflated SurfaceViews; the next input reattaches them.
-            trace("surface-detach") { ownedPlayer?.detachViews() }
+            trace("surface-detach") { lifecycle.beginStop() }
         }
         withContext(Dispatchers.IO) {
             runCatching { trace("input-cancel") { ownedInput?.cancel() } }
@@ -131,15 +173,13 @@ class VlcEngine(private val context: Context, private val network: PlaybackNetwo
         )
         input = null
         if (result?.isSuccess != true) {
-            retired = true
-            player = null
             operation = "native-stop:abandoned"
             // No addresses, headers, media titles, JNI queries or playback-mutex acquisition.
             Log.e("LumenaraVlc", "native-stop abandoned budgetMs=10000 " +
                 "reason=${if (result == null) "timeout" else result.exceptionOrNull()?.javaClass?.simpleName} " +
                 "surfaceDetached=true fdCloseOwner=worker ${ownedInput?.diagnosticState() ?: "input=none"}")
         } else operation = "native-stop:returned"
-        withContext(Dispatchers.Main.immediate) { stopping = false }
+        withContext(Dispatchers.Main.immediate) { lifecycle.finishStop(result?.isSuccess == true) }
     }
 
     /** Serialized after the attempt; stop detaches the surface before joining native threads. */
@@ -149,8 +189,7 @@ class VlcEngine(private val context: Context, private val network: PlaybackNetwo
             Log.d("LumenaraVlc", "release acquired mutex ${diagnosticState()}")
             withContext(Dispatchers.Main.immediate) { setEventListener(null) }
             stop()
-            val p = player
-            player = null
+            val p = withContext(Dispatchers.Main.immediate) { lifecycle.takePlayer() }
             withContext(Dispatchers.IO) { trace("player-release") { p?.release() } }
         }
     }

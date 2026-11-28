@@ -150,7 +150,8 @@ class Wp18EngineAdapterTest {
                                 attachedPlayer?.let { assertSame("Live input changes reuse the native player", it, p) }
                                 assertFalse("Stop detaches vout before joining native threads", p.vlcVout.areViewsAttached())
                                 // Reattaches the same inflated SurfaceViews after stop, without replacing the renderer.
-                                p.attachViews(vlcView, null, true, false)
+                                attachOutput(p, vlcView)
+                                assertTrue("VLC vout must be attached before requesting play", p.vlcVout.areViewsAttached())
                                 val videoSurface = checkNotNull(findSurface(vlcView))
                                 retainedVideoSurface?.let { assertSame("Input changes retain the SurfaceView", it, videoSurface) }
                                 retainedVideoSurface = videoSurface
