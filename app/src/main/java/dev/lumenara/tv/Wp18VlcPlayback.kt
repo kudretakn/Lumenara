@@ -215,7 +215,7 @@ internal class Wp18VlcPlayback(private val context: Context, private val model: 
                                 if (currentUiVisible()) refreshCurrentUi(p)
                             }
                         }
-                        val needsSurface = player !== p
+                        val needsSurface = !p.vlcVout.areViewsAttached()
                         activeMediaId = item.id
                         mediaGeneration++
                         player = p
@@ -278,7 +278,13 @@ internal class Wp18VlcPlayback(private val context: Context, private val model: 
                     val p = engine
                     withContext(Dispatchers.Main.immediate) {
                         android.util.Log.d("LumenaraVlc", "playback cleanup current=${player === p} generation=$mediaGeneration")
-                        if (player === p) nativePlaying = false
+                        if (player === p) {
+                            nativePlaying = false
+                            // Stop holds native input locks. Remove every UI path to this player
+                            // before the worker starts; the adapter retains it for normal reuse.
+                            player = null
+                            activeMediaId = null
+                        }
                         surface.keepScreenOn = false
                         attemptFocus?.close()
                         if (playbackFocus === attemptFocus) playbackFocus = null
@@ -299,7 +305,7 @@ internal class Wp18VlcPlayback(private val context: Context, private val model: 
                             }
                         } finally {
                             // stop() joins the old native input before its descriptor closes.
-                            // Keep the player and attached output for the next channel/retry.
+                            // Keep the player and SurfaceViews for the next channel/retry.
                             try { adapter.stop() } finally {
                                 withContext(Dispatchers.Main.immediate) { session.releaseInput(inputRelease) }
                             }

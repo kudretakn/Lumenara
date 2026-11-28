@@ -1,49 +1,25 @@
 package dev.lumenara.tv
 
 import android.content.Intent
-import android.util.Log
 import androidx.test.platform.app.InstrumentationRegistry
 import dev.lumenara.vlc.VlcInput
 import java.util.concurrent.CountDownLatch
-import java.util.concurrent.ExecutionException
-import java.util.concurrent.FutureTask
 import java.util.concurrent.TimeUnit
-import java.util.concurrent.TimeoutException
-import kotlin.concurrent.thread
 import okhttp3.mockwebserver.*
 import okio.Buffer
 import org.junit.Assert.*
 import org.junit.Test
+import org.junit.Rule
 import org.videolan.libvlc.*
 import org.videolan.libvlc.util.VLCVideoLayout
 
 class VlcTest {
+    private val diagnostics = FixtureDiagnostics()
+    @get:Rule val deadline = DeviceTestTimeout(60_000) { diagnostics.describe() }
+
     @Test
     fun nativeEngineReadsSeekableFixtureWithoutNetworkCredentials() {
-        val diagnostics = FixtureDiagnostics()
-        // A coroutine timeout cannot interrupt JNI, runOnMainSync, or a FUSE read. Keep
-        // the deadline on the test thread, outside *all* resource cleanup/finally blocks.
-        val work = FutureTask<Unit> { readFixture(diagnostics) }
-        val worker = thread(name = "lumenara-vlc-fixture", isDaemon = true) { work.run() }
-        try {
-            work.get(60, TimeUnit.SECONDS)
-        } catch (error: TimeoutException) {
-            val message = "VLC fixture exceeded 60s including setup/teardown: ${diagnostics.describe()}\n" +
-                Thread.getAllStackTraces().entries.filter { (t, _) ->
-                    t === worker || t.name == "main" || t.name.startsWith("lumenara-vlc") ||
-                        t.name == "lumenara-ts"
-                }.joinToString("\n") { (t, stack) ->
-                    "thread=${t.name} state=${t.state}\n" + stack.joinToString("\n") { "  at $it" }
-                }
-            // Keep every stack line in logcat even when the combined message exceeds
-            // Android's per-entry log limit.
-            message.lineSequence().forEach { Log.e("LumenaraVlcTest", it) }
-            // Do not release/close from this thread while stop may still own the fd.
-            // The daemon retains ownership and may finish cleanup if JNI returns later.
-            throw AssertionError(message, error)
-        } catch (error: ExecutionException) {
-            throw AssertionError("VLC fixture failed: ${diagnostics.describe()}", error.cause ?: error)
-        }
+        readFixture(diagnostics)
     }
 
     private fun readFixture(diagnostics: FixtureDiagnostics) {
@@ -116,19 +92,16 @@ class VlcTest {
                     diagnostics.failure = failure.javaClass.simpleName
                     throw failure
                 } finally {
-                    diagnostics.phase = "detach listener on Main"
-                    test.runOnMainSync { player.setEventListener(null) }
+                    diagnostics.phase = "detach listener and views on Main before stop"
+                    test.runOnMainSync { player.setEventListener(null); player.detachViews() }
                     diagnostics.phase = "cancel input"
                     input.cancel()
                     diagnostics.phase = "native stop"
                     player.stop()
                     diagnostics.phase = "clear media"
                     player.media = null
-                    diagnostics.phase = "detach views on Main"
-                    test.runOnMainSync {
-                        player.detachViews()
-                        activity.finish()
-                    }
+                    diagnostics.phase = "finish activity on Main"
+                    test.runOnMainSync { activity.finish() }
                     diagnostics.phase = "release MediaPlayer"
                     player.release()
                     diagnostics.phase = "release LibVLC"
