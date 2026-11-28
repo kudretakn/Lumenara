@@ -241,9 +241,22 @@ def run_device(args):
         return [note_log.name] + files
 
     def instrument(name, extra, test=None):
-        log, code = command(name, ["shell", "am", "instrument", "-w", "-r"] + extra + [runner],
+        # Let the in-process outer JUnit rule dump Java stacks and fail BEFORE adb's
+        # hard deadline kills the invocation. Raw sendStatus(stream) output stays in this log.
+        diagnostic_args = []
+        if test is not None and args.test_timeout is not None:
+            invocation_budget = min(args.test_timeout, deadline.remaining())
+            budget_ms = max(1, int((invocation_budget - min(10, invocation_budget / 4)) * 1000))
+            diagnostic_args = ["-e", "lumenaraTimeoutMs", str(budget_ms)]
+        log, code = command(name, ["shell", "am", "instrument", "-w", "-r"] + diagnostic_args + extra + [runner],
                             180 if name == "test-list" else (args.test_timeout or 1680))
-        parsed = parse_instrumentation(log.read_text(encoding="utf-8", errors="replace"), code)
+        raw = log.read_text(encoding="utf-8", errors="replace")
+        parsed = parse_instrumentation(raw, code)
+        # A rule timeout must stay red after a passing retry, just like the adb deadline.
+        for timed_out in re.findall(r"^INSTRUMENTATION_STATUS: lumenaraTimeoutTest=([^\s,#]+#[^\s,#]+)$",
+                                    raw, re.MULTILINE):
+            parsed["results"][timed_out] = "TIMEOUT"
+            parsed["errors"].append("In-process test timed out: " + timed_out)
         parsed["log"] = log.name
         if test is not None and code == 124:
             parsed["results"][test] = "TIMEOUT"

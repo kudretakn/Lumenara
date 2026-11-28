@@ -13,8 +13,10 @@ import okhttp3.mockwebserver.RecordedRequest
 import okio.Buffer
 import org.junit.Assert.*
 import org.junit.Test
+import org.junit.Rule
 
 class VlcInputReadTest {
+    @get:Rule val deadline = DeviceTestTimeout(60_000)
     @Test(timeout = 10_000) fun cancellationKeepsPipeDescriptorOwnedUntilNativeRelease() {
         MockWebServer().use { server ->
             val prefix = ByteArray(188 * 8) { it.toByte() }
