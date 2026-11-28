@@ -18,8 +18,10 @@ import okhttp3.mockwebserver.RecordedRequest
 import okio.Buffer
 import org.junit.Assert.*
 import org.junit.Test
+import org.junit.Rule
 
 class Wp09VlcInputTest {
+    @get:Rule val deadline = DeviceTestTimeout(90_000)
     private val context get() = InstrumentationRegistry.getInstrumentation().targetContext
 
     @Test(timeout = 60_000) fun cancelDuringRangeReadRejectsLaterSeekWithoutAnotherRequest() {

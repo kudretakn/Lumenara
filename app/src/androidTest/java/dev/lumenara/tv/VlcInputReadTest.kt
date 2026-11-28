@@ -2,6 +2,7 @@ package dev.lumenara.tv
 
 import android.system.Os
 import android.os.ParcelFileDescriptor
+import android.os.SystemClock
 import androidx.test.platform.app.InstrumentationRegistry
 import dev.lumenara.vlc.VlcInput
 import java.io.DataInputStream
@@ -13,8 +14,58 @@ import okhttp3.mockwebserver.RecordedRequest
 import okio.Buffer
 import org.junit.Assert.*
 import org.junit.Test
+import org.junit.Rule
 
 class VlcInputReadTest {
+    @get:Rule val deadline = DeviceTestTimeout(60_000)
+
+    @Test(timeout = 15_000) fun finiteTsRemainsReadableAfterWriterEofBeforeNativeOpen() {
+        // Fits in an unread kernel pipe, so the writer closes before VLC duplicates its fd.
+        val bytes = ByteArray(188) { it.toByte() }
+        MockWebServer().use { server ->
+            server.enqueue(MockResponse().setBody(Buffer().write(bytes)))
+            server.start()
+            val context = InstrumentationRegistry.getInstrumentation().targetContext
+            VlcInput.open(context, server.url("/short.ts").toString(), true).use { input ->
+                awaitPump(input, "finished")
+                assertTrue(input.diagnosticState().contains("pipeBytes=188 eof=true failed=false"))
+                // Match fd:// access: duplicate the read fd only after the writer has closed.
+                ParcelFileDescriptor.AutoCloseInputStream(
+                    ParcelFileDescriptor.dup(input.descriptor.fileDescriptor)
+                ).use { reader -> assertArrayEquals(bytes, reader.readBytes()) }
+                assertTrue(input.descriptor.fileDescriptor.valid())
+            }
+        }
+    }
+
+    @Test(timeout = 15_000) fun deferredTsReaderReceivesEntireFixtureAfterBackpressure() {
+        val instrumentation = InstrumentationRegistry.getInstrumentation()
+        val bytes = instrumentation.context.assets.open("lumenara-test.ts").use { it.readBytes() }
+        MockWebServer().use { server ->
+            server.enqueue(MockResponse().setBody(Buffer().write(bytes)))
+            server.start()
+            VlcInput.open(instrumentation.targetContext, server.url("/fixture.ts").toString(), true).use { input ->
+                awaitPump(input, "pipe-write")
+                // Reproduce the surface-ready delay with the actual Android pipe implementation.
+                SystemClock.sleep(900)
+                assertTrue(input.diagnosticState().contains("pump=pipe-write"))
+                ParcelFileDescriptor.AutoCloseInputStream(
+                    ParcelFileDescriptor.dup(input.descriptor.fileDescriptor)
+                ).use { reader -> assertArrayEquals(bytes, reader.readBytes()) }
+                awaitPump(input, "finished")
+                assertTrue(input.diagnosticState().contains("pipeBytes=${bytes.size} eof=true failed=false"))
+            }
+        }
+    }
+
+    private fun awaitPump(input: VlcInput, stage: String) {
+        val deadline = SystemClock.uptimeMillis() + 5_000
+        while (!input.diagnosticState().contains("pump=$stage") && SystemClock.uptimeMillis() < deadline) {
+            SystemClock.sleep(10)
+        }
+        assertTrue("Expected $stage: ${input.diagnosticState()}", input.diagnosticState().contains("pump=$stage"))
+    }
+
     @Test(timeout = 10_000) fun cancellationKeepsPipeDescriptorOwnedUntilNativeRelease() {
         MockWebServer().use { server ->
             val prefix = ByteArray(188 * 8) { it.toByte() }

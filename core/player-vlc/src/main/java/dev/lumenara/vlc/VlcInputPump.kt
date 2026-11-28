@@ -17,9 +17,13 @@ internal class VlcInputPump(
     private val cancelled = AtomicBoolean(false)
     private val cancellationLock = Any()
     @Volatile private var stage = "idle"
+    @Volatile private var readBytes = 0L
+    @Volatile private var writtenBytes = 0L
+    @Volatile private var eof = false
+    @Volatile private var failed = false
 
     /** Lock-free: diagnostics must remain readable while socket/pipe IO is blocked. */
-    fun diagnosticState() = "pump=$stage"
+    fun diagnosticState() = "pump=$stage sourceBytes=$readBytes pipeBytes=$writtenBytes eof=$eof failed=$failed"
 
     fun cancel() = synchronized(cancellationLock) {
         if (cancelled.compareAndSet(false, true)) {
@@ -40,9 +44,13 @@ internal class VlcInputPump(
                             while (!cancelled.get()) {
                                 stage = "socket-read"
                                 val count = source.read(buffer)
-                                if (count < 0 || cancelled.get()) break
+                                if (count < 0) { eof = true; break }
+                                readBytes += count
+                                if (cancelled.get()) break
                                 stage = "pipe-write"
                                 out.write(buffer, 0, count)
+                                // Completed writes only; a blocked write may already have copied a prefix.
+                                writtenBytes += count
                             }
                         } finally { stage = "writer-close" }
                     }
@@ -55,7 +63,10 @@ internal class VlcInputPump(
                 }
             }
         } catch (e: IOException) {
-            if (!cancelled.get()) onFailure(e)
+            if (!cancelled.get()) {
+                failed = true
+                onFailure(e)
+            }
         } finally {
             stage = "finished"
         }

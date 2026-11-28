@@ -23,11 +23,12 @@ import org.junit.Rule
 import org.junit.Test
 
 class Wp09PlaybackPreparationTest {
-    @get:Rule val screen = createAndroidComposeRule<MainActivity>()
+    @get:Rule(order = 0) val deadline = DeviceTestTimeout(90_000)
+    @get:Rule(order = 1) val screen = createAndroidComposeRule<MainActivity>()
 
     // Includes source setup, composition, the real 15s budget, retry and cleanup.
-    @Test(timeout = 90_000) fun media3CancelsTricklingPreparationAndRetries() = trickle("Media3")
-    @Test(timeout = 90_000) fun vlcCancelsTricklingPreparationAndRetries() = trickle("VLC")
+    @Test fun media3CancelsTricklingPreparationAndRetries() = trickle("Media3")
+    @Test fun vlcCancelsTricklingPreparationAndRetries() = trickle("VLC")
 
     private fun trickle(engine: String) {
         val context = InstrumentationRegistry.getInstrumentation().targetContext
