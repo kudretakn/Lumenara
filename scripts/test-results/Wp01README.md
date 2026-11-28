@@ -91,6 +91,16 @@ cleanup, retry and artifact command shares the original shard deadline. The opti
 defaults to disabled; `--single-run` rejects isolation and sharding so QA keeps its
 persistent-state lifecycle.
 
+Long VLC/playback device tests use the outer `DeviceTestTimeout` JUnit rule. Before
+interrupting their worker or failing, it logs **all Java thread stacks** line by
+line under `LumenaraTestTimeout` and streams them into `instrument-*.txt`. This
+works on non-root API 36 emulators where `debuggerd -b` and SIGQUIT are unavailable.
+In isolated mode the launcher passes `lumenaraTimeoutMs` with up to 10 seconds of
+headroom before its hard deadline, preserving time for that output. A streamed
+`lumenaraTimeoutTest` status marks the result `TIMEOUT`, which remains red after
+a passing retry. These are Java stacks (including JNI entry frames), not native
+backtraces; the host's native/logcat captures remain useful best-effort fallbacks.
+
 `all-tests.txt` and `full_inventory` in `Wp01-results.json` retain full discovery;
 `shard-tests.txt` and `inventory` contain only this shard's expected tests. The JSON
 also records shard count/index/algorithm, per-test timeout, every attempt and command.

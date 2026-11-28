@@ -52,6 +52,7 @@ class Wp01ShardsTest(unittest.TestCase):
                                     env=env, capture_output=True, text=True, timeout=90)
             report = json.loads((out / "Wp01-results.json").read_text())
             report["timeout_artifacts"] = {path.name: path.read_text() for path in out.glob("*-timeout*.txt")}
+            report["instrumentation_logs"] = {path.name: path.read_text() for path in out.glob("instrument-*.txt")}
             self.assertEqual(report["success"], result.returncode == 0, result.stdout + result.stderr)
             self.assertEqual(sorted(tests), (out / "all-tests.txt").read_text().splitlines())
             self.assertEqual(partition_tests(tests, count)[index],
@@ -126,6 +127,23 @@ class Wp01ShardsTest(unittest.TestCase):
         self.assertIn("No live app PID", report["timeout_artifacts"]["instrument-test-1-timeout.txt"])
         snapshot = next(i for i, call in enumerate(calls) if "threadtime" in call)
         self.assertLess(snapshot, next(i for i, call in enumerate(calls) if "force-stop" in call))
+
+    def test_in_process_timeout_keeps_java_stacks_and_stays_red_after_retry(self):
+        test = "example.A#nativeStop"
+        timed_out = protocol([test], -2)
+        timed_out["text"] = ("INSTRUMENTATION_STATUS: lumenaraTimeoutTest=" + test + "\n"
+                             "INSTRUMENTATION_STATUS: stream=thread=main state=BLOCKED\n"
+                             "  at example.Player.nativeStop(Native Method)\n"
+                             "INSTRUMENTATION_STATUS_CODE: 2\n" + timed_out["text"])
+        report, calls, _ = self.launch([test], {test: [timed_out, protocol([test])]})
+        self.assertFalse(report["success"])
+        self.assertEqual("TIMEOUT", report["results"][test])
+        self.assertIn("thread=main state=BLOCKED", report["instrumentation_logs"]["instrument-test-1.txt"])
+        self.assertIn("nativeStop(Native Method)", report["instrumentation_logs"]["instrument-test-1.txt"])
+        invocations = [call for call in calls if "instrument" in call and "log" not in call]
+        self.assertEqual(2, len(invocations))
+        for call in invocations:
+            self.assertEqual("1500", call[call.index("lumenaraTimeoutMs") + 1])
 
     def test_hung_thread_dump_is_bounded_and_cannot_prevent_stop_or_next_test(self):
         tests = ["example.A#hang", "example.B#pass"]

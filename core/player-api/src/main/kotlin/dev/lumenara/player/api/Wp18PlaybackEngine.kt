@@ -1,6 +1,6 @@
 package dev.lumenara.player.api
 
-/** Commands run on the engine's application thread; stop/release await all input cleanup. */
+/** Commands run on the engine's application thread; stop/release await cleanup or retire an unsafe engine. */
 interface PlaybackEngine {
     val kind: EngineKind
     fun play()
