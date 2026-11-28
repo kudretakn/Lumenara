@@ -53,7 +53,9 @@ internal class Wp18VlcPlayback(private val context: Context, private val model: 
         }
     }
     suspend fun run(item: Item, session: PlaybackOwnership, retry: LiveRetry, layout: VLCVideoLayout,
-        liveUrls: LiveUrlCache, unsupportedLive: (() -> Unit)?) = coroutineScope {
+        liveUrls: LiveUrlCache, unsupportedLive: (() -> Unit)?) = withContext(Dispatchers.Main.immediate) {
+        // Compose effects can use a test/prefetch dispatcher. Own all session/UI writes on Main.
+        requireMainThread()
         session.configureProgress { model.progress(item, it.position, it.duration) }
         val perfRequest = if (item.kind == "LIVE") Perf.transitions.zapRequest(item.id) else null
         val surface = layout
@@ -110,6 +112,7 @@ internal class Wp18VlcPlayback(private val context: Context, private val model: 
                         session.bind(binding, bindingId, if (item.kind == "LIVE") 0 else start, dev.lumenara.player.api.EngineKind.VLC)
                         bound = true
                         val focusOwner = PlaybackAudioFocus.create(context, playback = { play ->
+                            requireMainThread()
                             paused = !play
                             if (!play) {
                                 nativePlaying = false
@@ -122,10 +125,11 @@ internal class Wp18VlcPlayback(private val context: Context, private val model: 
                         }, intentChanged = { session.wantsPlay = it })
                         attemptFocus = focusOwner
                         playbackFocus = focusOwner
-                        // Listener registration creates a Handler; UI writes stay on Main.
-                        // Install it before attaching views, which can start playback.
-                        p.setEventListener { event ->
+                        // The adapter copies and posts events to Main, rejecting old generations.
+                        // Install before attaching views, which can start playback.
+                        adapter.setEventListener { event ->
                             playbackScope.launch(Dispatchers.Main.immediate) {
+                                requireMainThread()
                                 if (ownStop || p !== player || currentItemId() != item.id ||
                                     !session.owns(binding, bindingId)) return@launch
                                 when (event.type) {
@@ -232,7 +236,8 @@ internal class Wp18VlcPlayback(private val context: Context, private val model: 
                                 if (!measureFrame && watchdog.prepared) return@launch
                                 if ((media?.stats?.displayedPictures ?: 0) > 0) {
                                     withContext(Dispatchers.Main.immediate) {
-                                        if (session.owns(binding, bindingId)) {
+                                        requireMainThread()
+                                        if (!ownStop && p === player && session.owns(binding, bindingId)) {
                                             watchdog.firstFrame()
                                             Perf.transitions.zapFirstFrame(perfRequest, "vlc")
                                         }
@@ -277,7 +282,7 @@ internal class Wp18VlcPlayback(private val context: Context, private val model: 
                         surface.keepScreenOn = false
                         attemptFocus?.close()
                         if (playbackFocus === attemptFocus) playbackFocus = null
-                        p?.setEventListener(null)
+                        adapter.setEventListener(null)
                     }
                     withContext(Dispatchers.IO) {
                         try {

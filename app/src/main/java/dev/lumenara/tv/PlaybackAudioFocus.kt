@@ -80,6 +80,7 @@ internal class PlaybackAudioFocus(
 
     companion object {
         fun create(context: Context, playback: (Boolean) -> Unit, intentChanged: (Boolean) -> Unit): PlaybackAudioFocus {
+            requireMainThread()
             val manager = context.getSystemService(Context.AUDIO_SERVICE) as AudioManager
             lateinit var owner: PlaybackAudioFocus
             val focusRequest = AudioFocusRequest.Builder(AudioManager.AUDIOFOCUS_GAIN)
@@ -88,7 +89,10 @@ internal class PlaybackAudioFocus(
                     .setContentType(AudioAttributes.CONTENT_TYPE_MOVIE).build())
                 .setWillPauseWhenDucked(true)
                 .setAcceptsDelayedFocusGain(true)
-                .setOnAudioFocusChangeListener({ owner.onFocusChange(it) }, Handler(Looper.getMainLooper()))
+                .setOnAudioFocusChangeListener({
+                    requireMainThread()
+                    owner.onFocusChange(it)
+                }, Handler(Looper.getMainLooper()))
                 .build()
             owner = PlaybackAudioFocus({ manager.requestAudioFocus(focusRequest) },
                 { manager.abandonAudioFocusRequest(focusRequest); Unit }, playback, intentChanged)

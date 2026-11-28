@@ -54,6 +54,7 @@ internal fun FrameRateMatch(model: LibraryModel, kind: String, frameRate: Float?
         var observer: android.view.ViewTreeObserver? = null
         var listener: android.view.ViewTreeObserver.OnGlobalLayoutListener? = null
         fun apply() {
+            requireMainThread()
             val fps = frameRate ?: return
             if (!enabled || !fps.isFinite() || fps <= 0f) return
             val video = output?.videoSurface() ?: return
@@ -63,7 +64,10 @@ internal fun FrameRateMatch(model: LibraryModel, kind: String, frameRate: Float?
                 callback = object : SurfaceHolder.Callback {
                     override fun surfaceCreated(holder: SurfaceHolder) { apply() }
                     override fun surfaceChanged(holder: SurfaceHolder, format: Int, width: Int, height: Int) { apply() }
-                    override fun surfaceDestroyed(holder: SurfaceHolder) { surfaces.remove(holder.surface) }
+                    override fun surfaceDestroyed(holder: SurfaceHolder) {
+                        requireMainThread()
+                        surfaces.remove(holder.surface)
+                    }
                 }
                 callback?.let { video.holder.addCallback(it) }
             }
@@ -100,6 +104,7 @@ internal fun FrameRateMatch(model: LibraryModel, kind: String, frameRate: Float?
             listener?.let { observer?.addOnGlobalLayoutListener(it) }
         }
         onDispose {
+            requireMainThread()
             callback?.let { watched?.removeCallback(it) }
             listener?.let { callback -> observer?.takeIf { it.isAlive }?.removeOnGlobalLayoutListener(callback) }
             if (Build.VERSION.SDK_INT >= 30) surfaces.forEach { surface ->

@@ -92,9 +92,9 @@ internal fun VlcScreen(
     val context = LocalContext.current
     val composeView = LocalView.current
     val focus = remember { FocusRequester() }
-    // Publishing the view from AndroidView.factory changes the playback effect's
-    // key from null to view, cancelling playback that may already have started.
-    val layout = remember(context) { VLCVideoLayout(context) }
+    // View inflation belongs to AndroidView on Main, never pausable/prefetched composition.
+    // Playback waits for publication, so null -> view cannot cancel an already-open input.
+    var layout by remember(context) { mutableStateOf<VLCVideoLayout?>(null) }
     val controller = remember(context, model) { Wp18VlcPlayback(context, model) }
     val player by controller::player
     val activeMediaId by controller::activeMediaId
@@ -135,8 +135,9 @@ internal fun VlcScreen(
     val inputHasPlayed by controller::inputHasPlayed
     val playbackFocus by controller::playbackFocus
     DisposableEffect(layout) {
+        val surface = layout
         onDispose {
-            controller.suspendOutput(layout)
+            surface?.let(controller::suspendOutput)
         }
     }
     val mediaGeneration by controller::mediaGeneration
@@ -342,15 +343,19 @@ internal fun VlcScreen(
         }
     }
     LaunchedEffect(subtitleSearch.open, layout, panel, fullscreen.guide, fullscreen.finished, player, retry.generation, retry.reconnecting, sleepCountdown) {
-        if (!subtitleSearch.open && !panel && !fullscreen.guide && !fullscreen.finished && !sleepCountdown) {
-            if (!composeView.hasFocus()) composeView.requestFocus()
-            val initialGranted = focus.requestFocus()
-            android.util.Log.d("LumenaraFocus", "VLC trigger=layout/panel/fullscreen/retry initialGranted=$initialGranted viewHasFocus=${composeView.hasFocus()}")
-            // Reclaim Compose focus after native reattachment and reconnect badge removal.
-            withFrameNanos { }
-            if (!composeView.hasFocus()) composeView.requestFocus()
-            val granted = focus.requestFocus()
-            android.util.Log.d("LumenaraFocus", "VLC trigger=reattach/retry granted=$granted viewHasFocus=${composeView.hasFocus()}")
+        withContext(Dispatchers.Main.immediate) {
+            requireMainThread()
+            if (layout != null && !subtitleSearch.open && !panel && !fullscreen.guide && !fullscreen.finished && !sleepCountdown) {
+                if (!composeView.hasFocus()) composeView.requestFocus()
+                val initialGranted = focus.requestFocus()
+                android.util.Log.d("LumenaraFocus", "VLC trigger=layout/panel/fullscreen/retry initialGranted=$initialGranted viewHasFocus=${composeView.hasFocus()}")
+                // Reclaim Compose focus after native reattachment and reconnect badge removal.
+                withFrameNanos { }
+                requireMainThread()
+                if (!composeView.hasFocus()) composeView.requestFocus()
+                val granted = focus.requestFocus()
+                android.util.Log.d("LumenaraFocus", "VLC trigger=reattach/retry granted=$granted viewHasFocus=${composeView.hasFocus()}")
+            }
         }
     }
     SideEffect {
@@ -367,7 +372,8 @@ internal fun VlcScreen(
         try { awaitCancellation() } finally { controller.release() }
     }
     LaunchedEffect(controller, layout, item.id, item.encryptedUrl, retry.generation) {
-        controller.run(item, session, retry, layout, liveUrls, unsupportedLive)
+        val surface = layout ?: return@LaunchedEffect
+        controller.run(item, session, retry, surface, liveUrls, unsupportedLive)
     }
     Box(
         Modifier.fillMaxSize()
@@ -397,15 +403,17 @@ internal fun VlcScreen(
             .focusable()
     ) {
         AndroidView(
-            factory = {
-                layout.apply {
+            factory = { viewContext ->
+                requireMainThread()
+                VLCVideoLayout(viewContext).apply {
                     // VLC adds native SurfaceViews after attachViews; keep remote focus in Compose.
                     descendantFocusability = android.view.ViewGroup.FOCUS_BLOCK_DESCENDANTS
                     isFocusable = false
                     isFocusableInTouchMode = false
-                }
+                }.also { layout = it }
             },
             update = {
+                requireMainThread()
                 it.descendantFocusability = android.view.ViewGroup.FOCUS_BLOCK_DESCENDANTS
                 it.isFocusable = false
                 it.isFocusableInTouchMode = false

@@ -74,6 +74,14 @@ always produces the same partition regardless of discovery order.
 runner enforces a hard wall-clock limit around the whole invocation, including
 startup, setup, native code and teardown. A hung invocation is killed and recorded
 as `TIMEOUT`; the app and test packages are force-stopped before the next test runs.
+Before force-stop, the runner records the app PID, captures `debuggerd -b` backtraces
+to `instrument-*-timeout-threads-<pid>.txt`, and saves an immediate
+`instrument-*-timeout-logcat.txt` snapshot. If debuggerd fails it also requests a
+SIGQUIT Java dump; if the process has already died, `instrument-*-timeout.txt`
+records that fact and the logcat snapshot retains crash evidence. These diagnostic
+commands take at most 20 seconds together and share the original deadline, using
+at most a quarter of the remaining artifact time. Their files and command exits
+are retained in the JSON report. Device setup increases the logcat buffer to 16 MiB.
 This also covers hangs that a JUnit method timeout cannot interrupt. Nothing clears
 app data or reinstalls APKs between tests. Each normal failure or timeout gets at
 most one retry after the shard's first pass. Normal failures can become visible

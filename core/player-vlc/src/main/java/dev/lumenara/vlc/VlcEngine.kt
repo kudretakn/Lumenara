@@ -1,6 +1,7 @@
 package dev.lumenara.vlc
 
 import android.content.Context
+import android.os.Handler
 import android.os.Looper
 import android.os.SystemClock
 import android.util.Log
@@ -21,6 +22,22 @@ class VlcEngine(private val context: Context, private val network: PlaybackNetwo
     @Volatile private var player: MediaPlayer? = null
     @Volatile private var input: VlcInput? = null
     @Volatile private var operation = "idle"
+    private val mainHandler = Handler(Looper.getMainLooper())
+    private val events = VlcEventDispatcher<Event>(
+        postToMain = { check(mainHandler.post(it)) { "Main rejected VLC event" } },
+        checkMain = ::checkThread,
+    )
+
+    /** Native Event is released after its listener returns; only copied values may be queued. */
+    data class Event(val type: Int, val buffering: Float, val voutCount: Int)
+
+    /** Each install/removal invalidates callbacks already queued by an older input. Main only. */
+    fun setEventListener(listener: ((Event) -> Unit)?) {
+        val deliver = events.replace(listener)
+        player?.setEventListener(if (deliver == null) null else MediaPlayer.EventListener { event ->
+            deliver(Event(event.type, event.buffering, event.voutCount))
+        })
+    }
 
     /** Cached state only: never query JNI or acquire the playback mutex from a watchdog. */
     fun diagnosticState() = "engine=VLC operation=$operation player=${player != null} " +
@@ -59,7 +76,9 @@ class VlcEngine(private val context: Context, private val network: PlaybackNetwo
             p
         }
 
-    private fun checkThread() { check(Looper.myLooper() == Looper.getMainLooper()) }
+    private fun checkThread() {
+        check(Looper.myLooper() == Looper.getMainLooper()) { "VLC UI events and commands must run on Main" }
+    }
     override fun play() { checkThread(); trace("play") { player?.play() } }
     override fun pause() { checkThread(); trace("pause") { player?.pause() } }
     override fun seekTo(position: Long) { checkThread(); trace("seek") { player?.setTime(position.coerceAtLeast(0)) } }
@@ -85,11 +104,11 @@ class VlcEngine(private val context: Context, private val network: PlaybackNetwo
         Log.d("LumenaraVlc", "release waiting for mutex ${diagnosticState()}")
         mutex.withLock {
             Log.d("LumenaraVlc", "release acquired mutex ${diagnosticState()}")
+            withContext(Dispatchers.Main.immediate) { setEventListener(null) }
             stop()
             val p = player
             player = null
             withContext(Dispatchers.Main.immediate) {
-                p?.setEventListener(null)
                 trace("surface-detach") { p?.detachViews() }
             }
             withContext(Dispatchers.IO) { trace("player-release") { p?.release() } }

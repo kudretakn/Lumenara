@@ -3,6 +3,8 @@ package dev.lumenara.tv
 import android.media.AudioAttributes
 import android.media.AudioFocusRequest
 import android.media.AudioManager
+import android.os.Handler
+import android.os.Looper
 import android.view.KeyEvent
 import android.view.View
 import android.view.ViewGroup
@@ -19,17 +21,38 @@ import androidx.test.platform.app.InstrumentationRegistry
 import dev.lumenara.data.*
 import dev.lumenara.design.LumenaraTheme
 import java.util.concurrent.atomic.AtomicReference
+import java.util.concurrent.ExecutionException
+import java.util.concurrent.FutureTask
+import java.util.concurrent.TimeUnit
+import java.util.concurrent.TimeoutException
+import kotlinx.coroutines.*
 import kotlinx.coroutines.flow.first
-import kotlinx.coroutines.runBlocking
 import okhttp3.mockwebserver.*
 import okio.Buffer
 import org.junit.Assert.*
 import org.junit.Rule
 import org.junit.Test
+import org.junit.rules.TestRule
+import org.junit.rules.Timeout
+import org.junit.runners.model.Statement
 import org.videolan.libvlc.util.VLCVideoLayout
 
 class Wp04PlaybackDeviceTest {
-    @get:Rule val screen = createAndroidComposeRule<MainActivity>()
+    private val phase = AtomicReference("setup")
+    private val lastPlaybackState = AtomicReference("not sampled")
+    // Outside the Compose/activity rule: also bounds a stuck clock, key injection or teardown.
+    @get:Rule(order = 0) val deadline = TestRule { base, description ->
+        object : Statement() {
+            override fun evaluate() {
+                try {
+                    Timeout(120, TimeUnit.SECONDS).apply(base, description).evaluate()
+                } catch (failure: Throwable) {
+                    throw AssertionError("WP04 phase=${phase.get()}; ${lastPlaybackState.get()}", failure)
+                }
+            }
+        }
+    }
+    @get:Rule(order = 1) val screen = createAndroidComposeRule<MainActivity>()
 
     private class Owner : LifecycleOwner {
         val registry = LifecycleRegistry(this)
@@ -106,7 +129,7 @@ class Wp04PlaybackDeviceTest {
         lateinit var owner: Owner
         lateinit var manager: AudioManager
         lateinit var interruption: AudioFocusRequest
-        screen.runOnUiThread {
+        onMain {
             owner = Owner().also { it.registry.currentState = Lifecycle.State.RESUMED }
             manager = checkNotNull(screen.activity.getSystemService(AudioManager::class.java))
             interruption = AudioFocusRequest.Builder(AudioManager.AUDIOFOCUS_GAIN_TRANSIENT)
@@ -126,45 +149,78 @@ class Wp04PlaybackDeviceTest {
             }
         }
         fun layout(): VLCVideoLayout? = findLayout(screen.activity.window.decorView)
-        fun awaitAwake(awake: Boolean) {
-            screen.waitUntil(30_000) { onMain { layout()?.keepScreenOn == awake } }
+        fun awaitState(reason: String, timeoutMs: Long = 10_000, condition: () -> Boolean) {
+            phase.set(reason)
+            android.util.Log.i("LumenaraWp04", reason)
+            screen.waitUntil(conditionDescription = reason, timeoutMillis = timeoutMs) {
+                onMain {
+                    val view = layout()
+                    lastPlaybackState.set("lifecycle=${owner.lifecycle.currentState} layout=${view != null} " +
+                        "keepScreenOn=${view?.keepScreenOn} wantsPlay=${session.wantsPlay} bound=${session.hasBoundMedia}")
+                    condition()
+                }
+            }
+        }
+        fun awaitAwake(awake: Boolean, reason: String) {
+            awaitState("$reason: keepScreenOn=$awake", 30_000) { layout()?.keepScreenOn == awake }
         }
         try {
-            awaitAwake(true)
+            awaitAwake(true, "initial playback")
             lateinit var oldLayout: VLCVideoLayout
             screen.runOnIdle {
                 oldLayout = checkNotNull(layout())
                 assertEquals(AudioManager.AUDIOFOCUS_REQUEST_GRANTED, manager.requestAudioFocus(interruption))
             }
-            awaitAwake(false)
+            awaitAwake(false, "transient focus loss")
             assertTrue(onMain { session.wantsPlay })
             screen.runOnIdle { manager.abandonAudioFocusRequest(interruption) }
-            awaitAwake(true)
-            screen.runOnIdle { manager.requestAudioFocus(interruption) }
-            awaitAwake(false)
+            awaitAwake(true, "focus regain resumes playback")
+            screen.runOnIdle { assertEquals(AudioManager.AUDIOFOCUS_REQUEST_GRANTED, manager.requestAudioFocus(interruption)) }
+            awaitAwake(false, "second transient focus loss")
+            phase.set("send user pause")
             test.sendKeyDownUpSync(KeyEvent.KEYCODE_MEDIA_PAUSE)
-            screen.waitUntil(10_000) { onMain { !session.wantsPlay } }
+            awaitState("user pause clears play intent") { !session.wantsPlay }
             screen.runOnIdle { manager.abandonAudioFocusRequest(interruption) }
-            screen.waitForIdle()
-            assertFalse(onMain { checkNotNull(layout()).keepScreenOn })
+            phase.set("focus regain after user pause: await idle")
+            screen.waitForIdle() // Also covered by the outer wall-clock deadline.
+            onMain { assertFalse("User pause survives focus regain", checkNotNull(layout()).keepScreenOn) }
             // Home while paused: teardown must clear the old view and preserve intent.
             screen.runOnIdle { owner.registry.currentState = Lifecycle.State.CREATED }
-            screen.waitUntil(10_000) { onMain { layout() == null } }
-            runBlocking { kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.Main) { session.awaitInputRelease() } }
-            assertFalse(onMain { oldLayout.keepScreenOn })
+            awaitState("Home removes VLC layout") { layout() == null }
+            awaitInputRelease(session, "Home input teardown")
+            assertFalse("Home clears the removed view's screen flag", onMain { oldLayout.keepScreenOn })
             screen.runOnIdle { owner.registry.currentState = Lifecycle.State.RESUMED }
-            awaitAwake(false)
-            screen.waitUntil(30_000) { onMain { session.hasBoundMedia } }
+            awaitAwake(false, "Home return retains user pause")
+            awaitState("Home return binds fresh media", 30_000) { session.hasBoundMedia }
+            onMain {
+                assertFalse("Home return preserves user intent", session.wantsPlay)
+                assertFalse("Bound media stays paused after Home return", checkNotNull(layout()).keepScreenOn)
+            }
+            phase.set("send user play after Home")
             test.sendKeyDownUpSync(KeyEvent.KEYCODE_MEDIA_PLAY)
-            awaitAwake(true)
+            awaitAwake(true, "user play after Home")
             screen.runOnIdle {
                 oldLayout = checkNotNull(layout())
                 screen.activity.setContent { }
             }
-            screen.waitUntil(10_000) { onMain { !oldLayout.keepScreenOn } }
-            runBlocking { kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.Main) { session.awaitInputRelease() } }
+            awaitState("disposal clears the old view's screen flag") { !oldLayout.keepScreenOn }
+            awaitInputRelease(session, "final input teardown")
         } finally {
-            screen.runOnUiThread { manager.abandonAudioFocusRequest(interruption) }
+            onMain { manager.abandonAudioFocusRequest(interruption) }
+        }
+    }
+
+    private fun awaitInputRelease(session: PlaybackOwnership, reason: String) {
+        phase.set(reason)
+        // Keep this job outside runBlocking: its timeout must not join a job queued on a dead Main.
+        val scope = CoroutineScope(Dispatchers.Main)
+        val released = scope.async { session.awaitInputRelease() }
+        try {
+            runBlocking { withTimeout(10_000) { released.await() } }
+        } catch (failure: TimeoutCancellationException) {
+            throw AssertionError("$reason: input not released within 10000 ms; ${lastPlaybackState.get()}", failure)
+        } finally {
+            scope.cancel()
         }
     }
 
@@ -181,10 +237,23 @@ class Wp04PlaybackDeviceTest {
     }
 
     private fun <T> onMain(block: () -> T): T {
-        var value: T? = null
-        InstrumentationRegistry.getInstrumentation().runOnMainSync { value = block() }
-        @Suppress("UNCHECKED_CAST")
-        return value as T
+        val main = Looper.getMainLooper()
+        if (Looper.myLooper() == main) return block()
+        val task = FutureTask<T> { block() }
+        val handler = Handler(main)
+        check(handler.post(task)) { "Main looper rejected WP04 task: ${phase.get()}" }
+        try {
+            return task.get(5, TimeUnit.SECONDS)
+        } catch (failure: TimeoutException) {
+            throw AssertionError("Main did not complete WP04 task within 5000 ms: ${phase.get()}; " +
+                "${lastPlaybackState.get()}; main=${main.thread.state}\n" +
+                main.thread.stackTrace.joinToString("\n"), failure)
+        } catch (failure: ExecutionException) {
+            throw (failure.cause ?: failure)
+        } finally {
+            handler.removeCallbacks(task)
+            task.cancel(false)
+        }
     }
 
     private fun fixture(block: (Repository, LibraryModel, List<Item>) -> Unit) {
@@ -224,10 +293,10 @@ class Wp04PlaybackDeviceTest {
                 }
                 assertEquals(3, rows.size)
                 lateinit var model: LibraryModel
-                screen.runOnUiThread { model = ViewModelProvider(screen.activity)[LibraryModel::class.java] }
+                onMain { model = ViewModelProvider(screen.activity)[LibraryModel::class.java] }
                 block(repo, model, rows)
             } finally {
-                screen.runOnUiThread { screen.activity.setContent { } }
+                onMain { screen.activity.setContent { } }
                 runBlocking { sourceId?.let { repo.remove(it) } }
             }
         }

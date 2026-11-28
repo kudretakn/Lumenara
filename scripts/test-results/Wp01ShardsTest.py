@@ -27,10 +27,12 @@ def protocol(tests, status=0):
 
 
 class Wp01ShardsTest(unittest.TestCase):
-    def launch(self, tests, overrides=None, count=1, index=0, timeout=2, total=60, reserve=5):
+    def launch(self, tests, overrides=None, count=1, index=0, timeout=2, total=60, reserve=5,
+               diagnostics=None):
         fixture = {"inventory": protocol(tests),
                    "per_test": {test: [protocol([test])] for test in tests}}
         fixture["per_test"].update(overrides or {})
+        fixture["diagnostics"] = diagnostics or {}
         with tempfile.TemporaryDirectory(prefix="Wp01 shard ") as directory:
             temp = Path(directory)
             fixture_file = temp / "fixtures.json"
@@ -49,6 +51,7 @@ class Wp01ShardsTest(unittest.TestCase):
                                      "--artifact-reserve", str(reserve)],
                                     env=env, capture_output=True, text=True, timeout=90)
             report = json.loads((out / "Wp01-results.json").read_text())
+            report["timeout_artifacts"] = {path.name: path.read_text() for path in out.glob("*-timeout*.txt")}
             self.assertEqual(report["success"], result.returncode == 0, result.stdout + result.stderr)
             self.assertEqual(sorted(tests), (out / "all-tests.txt").read_text().splitlines())
             self.assertEqual(partition_tests(tests, count)[index],
@@ -102,7 +105,41 @@ class Wp01ShardsTest(unittest.TestCase):
         stops = [i for i, call in enumerate(calls) if "force-stop" in call]
         self.assertEqual(2, len(stops))  # App and instrumentation package, before the next test.
         self.assertTrue(all(instruments[0] < stop < instruments[1] for stop in stops))
+        size = next(i for i, call in enumerate(calls) if "-G" in call)
+        self.assertIn("16M", calls[size])
+        self.assertLess(size, instruments[0])
+        dump = next(i for i, call in enumerate(calls) if "debuggerd" in call)
+        self.assertEqual(["shell", "debuggerd", "-b", "4242"], calls[dump][-4:])
+        snapshot = next(i for i, call in enumerate(calls) if "threadtime" in call)
+        self.assertTrue(instruments[0] < dump < snapshot < min(stops))
+        self.assertIn("WP01 fake app thread backtrace",
+                      report["timeout_artifacts"]["instrument-test-1-timeout-threads-4242.txt"])
+        self.assertIn("instrument-test-1-timeout-threads-4242.txt", report["attempts"][0]["timeout_diagnostics"])
         self.assertLess(report["elapsed_seconds"], 60)
+
+    def test_timeout_after_process_death_still_snapshots_logcat_before_stop(self):
+        test = "example.A#crashedThenHung"
+        hang = {"text": "", "exit_code": 0, "sleep": 60}
+        report, calls, _ = self.launch([test], {test: [hang, protocol([test])]}, diagnostics={"pids": ""})
+        self.assertEqual("TIMEOUT", report["results"][test])
+        self.assertFalse(any("debuggerd" in call for call in calls))
+        self.assertIn("No live app PID", report["timeout_artifacts"]["instrument-test-1-timeout.txt"])
+        snapshot = next(i for i, call in enumerate(calls) if "threadtime" in call)
+        self.assertLess(snapshot, next(i for i, call in enumerate(calls) if "force-stop" in call))
+
+    def test_hung_thread_dump_is_bounded_and_cannot_prevent_stop_or_next_test(self):
+        tests = ["example.A#hang", "example.B#pass"]
+        hang = {"text": "", "exit_code": 0, "sleep": 60}
+        report, calls, _ = self.launch(tests, {tests[0]: [hang, protocol([tests[0]])]},
+                                      diagnostics={"dump": {"sleep": 60}}, total=16, reserve=4)
+        self.assertEqual({tests[0]: "TIMEOUT", tests[1]: "PASS"}, report["results"])
+        self.assertTrue(any("force-stop" in call for call in calls))
+        self.assertTrue(any("kill" in call and "-3" in call for call in calls))
+        snapshot = next(i for i, call in enumerate(calls) if "threadtime" in call)
+        self.assertLess(snapshot, next(i for i, call in enumerate(calls) if "force-stop" in call))
+        self.assertIn("WP01: command timed out",
+                      report["timeout_artifacts"]["instrument-test-1-timeout-threads-4242.txt"])
+        self.assertLess(report["elapsed_seconds"], 16.5)
 
     def test_failed_test_retry_stays_visible(self):
         test = "example.A#failsOnce"
