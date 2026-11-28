@@ -139,8 +139,10 @@ internal class CatalogReader(
         searchBackfillJob = catalogScope.launch(Dispatchers.IO) {
             try {
                 val backfill = Wp19SearchBackfill(db)
-                Wp07MaintenanceRunner(backgroundWork, { false }, android.os.SystemClock::elapsedRealtime) { limit ->
-                    backfill.runBatch(limit.coerceAtMost(16))
+                Wp07MaintenanceRunner(backgroundWork, { false }, android.os.SystemClock::elapsedRealtime,
+                    budget = Wp07BatchBudget(maximumLimit = 16),
+                    batchWorkMillis = { backfill.lastBatchRowWorkMillis }) { limit ->
+                    backfill.runBatch(limit)
                 }.run()
                 val series = Wp22SeriesBackfill(db)
                 Wp07MaintenanceRunner(backgroundWork, { false }, android.os.SystemClock::elapsedRealtime) { limit ->
