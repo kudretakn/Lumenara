@@ -4,6 +4,7 @@
 
 - VLC ile izlerken ana ekrana (Home) çıkıp geri dönünce uygulamanın kapanabildiği hata giderildi: VLC görüntü alanı artık ekran çizimi sırasında oluşturulmuyor ve VLC olayları her zaman ana iş parçacığında işleniyor.
 - Güncellemeden sonraki arama dizini hazırlığı yavaş cihazlarda çok daha hızlı bitiyor (Mi Box 4'te 0.7.0'da yaklaşık 1 saat sürüyordu); bu sürede sıcak açılıştaki ek işlemci yükü kısalıyor. Hazırlığın ilerlemesi loglanıyor.
+- Kaynak yenilemede değişmeyen kayıtlar yeniden işlenmiyor; dizi sezon/bölüm sıralaması kalıcı olarak hazırlanıyor, bu yüzden dizi ekranında ana iş parçacığında sıralama yapılmıyor. Veritabanı şeması 15 → 16 (yalnız ekleme); geri dönüş desteklenmez.
 - Geliştirme: bağımlılıklar sürüm kataloğunda, kilitli ve SHA-256 ile doğrulanıyor; takılan cihaz testinde uygulamanın iş parçacığı dökümü saklanıyor.
 
 ## 0.7.0 · 28 Kasım 2026
