@@ -88,7 +88,7 @@ internal fun SearchScreen(
         "Filmler" to rememberLazyListState(),
         "Diziler" to rememberLazyListState(),
     )
-    val scope = rememberCoroutineScope()
+    val scope = rememberCoroutineScope { Dispatchers.Main.immediate }
     LaunchedEffect(Unit) {
         if (lastShelf == null) {
             withFrameNanos { }
@@ -106,7 +106,7 @@ internal fun SearchScreen(
         if (queryTooShort) {
             // Clearing a query also resets shelves that are currently offscreen.
             (listOf(resultsState) + catalogStates.values).forEach { state ->
-                if (state.firstVisibleItemIndex != 0 || state.firstVisibleItemScrollOffset != 0) state.scrollToItem(0)
+                if (state.firstVisibleItemIndex != 0 || state.firstVisibleItemScrollOffset != 0) state.requestScrollToItem(0)
             }
             if (restoring && lastShelf != null) {
                 withFrameNanos { }
@@ -169,7 +169,7 @@ internal fun SearchScreen(
         if (resultsQuery != null) {
             if (displayedQuery != null && displayedQuery != resultsQuery) {
                 (listOf(resultsState) + catalogStates.values).forEach { state ->
-                    if (state.firstVisibleItemIndex != 0 || state.firstVisibleItemScrollOffset != 0) state.scrollToItem(0)
+                    if (state.firstVisibleItemIndex != 0 || state.firstVisibleItemScrollOffset != 0) state.requestScrollToItem(0)
                 }
             }
             displayedQuery = resultsQuery
@@ -210,13 +210,13 @@ internal fun SearchScreen(
                     ?: lastShelf?.takeIf { returnTarget == null && it in visible }
                     ?: visible.firstOrNull()
                 if (target == null) {
-                    entryFocus.requestFocus()
+                    entryFocus.requestFocusAfterLayout()
                     restoring = false
                 } else {
                     val index = visible.indexOf(target)
                     if (saved != null && target == saved.shelf) {
-                        resultsState.scrollToItem(saved.firstShelf, saved.shelfOffset)
-                    } else resultsState.scrollToItem(index)
+                        resultsState.scrollToItemAfterLayout(saved.firstShelf, saved.shelfOffset)
+                    } else resultsState.scrollToItemAfterLayout(index)
                     if (target == "Programlar") restoring = false
                     else restoreShelf = target
                 }
@@ -243,8 +243,8 @@ internal fun SearchScreen(
                 }, Modifier.weight(1f), if (firstCatalogShelf != null) {
                     {
                         scope.launch(Dispatchers.Main.immediate) {
-                            resultsState.scrollToItem(0)
-                            firstResultsState?.scrollToItem(0)
+                            resultsState.scrollToItemAfterLayout(0)
+                            firstResultsState?.scrollToItemAfterLayout(0)
                             withFrameNanos { }
                             firstResultFocus.requestFocus()
                         }
@@ -417,7 +417,7 @@ internal fun SearchPagingRow(
                 // count. Wait for the total so LazyRow cannot clamp the saved offset.
                 snapshotFlow { restorePages.countLoaded && restorePages[returnIndex] != null }.first { it }
                 // Room's total can arrive before LazyRow recomposes its item provider.
-                // scrollToItem forces a measure: with the provisional page-end count
+                // Even a deferred scroll forces a measure: with the provisional page-end count
                 // it would clamp a distant viewport to that temporary end of the row.
                 snapshotFlow {
                     shelves.all { it.second.countLoaded } &&
@@ -432,7 +432,7 @@ internal fun SearchPagingRow(
                 }
                 val (first, offset) = restore?.viewport(returnIndex, sameItem) ?: (0 to 0)
                 if (state.firstVisibleItemIndex != first || state.firstVisibleItemScrollOffset != offset) {
-                    state.scrollToItem(first, offset)
+                    state.scrollToItemAfterLayout(first, offset)
                 }
                 // Layout must attach the target slot before the one return focus request.
                 snapshotFlow { state.layoutInfo.visibleItemsInfo.any { it.index == returnIndex } }.first { it }
@@ -520,7 +520,7 @@ private fun SearchResultCard(model: LibraryModel, item: Item?, slot: String,
                 key(item?.id) {
                     if (item == null) Box(Modifier.fillMaxSize().background(LumenColors.surface2))
                     else if (item.kind == "LIVE") {
-                        val logo by produceState<String?>(null, item.id, item.logo) { value = model.repo.poster(item) }
+                        val logo by produceUiState<String?>(null, item.id, item.logo) { value = model.repo.poster(item) }
                         ChannelLogo(model, item, logo, Modifier.fillMaxSize())
                     } else Poster(model, item, Modifier.fillMaxSize())
                 }

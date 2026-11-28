@@ -143,7 +143,7 @@ internal fun LiveScreen(
 @OptIn(kotlinx.coroutines.ExperimentalCoroutinesApi::class)
 private fun rememberAiringPages(model: LibraryModel, source: String, query: String,
     ids: List<String>?, returnId: String?): WindowPages {
-    val hidden by remember(model.repo) { model.repo.hidden }.collectAsState(initial = null)
+    val hidden by remember(model.repo) { model.repo.hidden }.collectAsState(initial = null, context = Dispatchers.Main.immediate)
     val state = remember(source, query, hidden) { WindowPages(LIVE_PAGE_SIZE, LIVE_GRID_COLUMNS) }
     val currentIds by rememberUpdatedState(ids.orEmpty())
     val restoreOnce = remember { booleanArrayOf(true) }
@@ -187,7 +187,7 @@ private fun LiveChannelGrid(model: LibraryModel, title: String, result: List<Ite
     val numbers = if (!slotNumbers && decorationsReady)
         liveChannelNumbers(model, source, paged?.loaded() ?: rows) else emptyMap()
     val decorations = liveGridDecorations(model, paged, rows, now, decorationsReady)
-    val sources by model.sources.collectAsStateWithLifecycle()
+    val sources by model.sources.collectAsStateWithLifecycle(context = Dispatchers.Main.immediate)
     val httpSources = remember(sources) { sources.orEmpty().filter { it.allowHttp }.map { it.id }.toSet() }
     val logoSize = with(LocalDensity.current) { 28.dp.roundToPx() }
     if (decorationsReady) PrefetchArtwork(model, grid, rows, columns = LIVE_GRID_COLUMNS, paged = paged,
@@ -215,11 +215,11 @@ private fun LiveChannelGrid(model: LibraryModel, title: String, result: List<Ite
     val targetReady = if (paged != null) paged.anchor != null && paged[target] != null else rows.isNotEmpty()
     LaunchedEffect(paged, target, targetReady, count, query, loading) {
         if (!positioned && !loading && count == 0 && !searching) {
-            searchFocus.requestFocus()
+            searchFocus.requestFocusAfterLayout()
             if (requestPending) { requestPending = false; restored() }
         }
         if (!positioned && targetReady && target < count) {
-            grid.scrollToItem(target)
+            grid.scrollToItemAfterLayout(target)
             positioned = true
         }
     }
@@ -327,8 +327,8 @@ private fun liveGridDecorations(model: LibraryModel, paged: WindowPages?, rows: 
     if (ready) pages.forEach { (page, items) ->
         key(paged, page) {
             val current = remember(model.repo, items, now) { model.repo.liveNow(items, now) }
-                .collectAsStateWithLifecycle(emptyMap())
-            val logos = produceState<Map<String, String?>>(emptyMap(), model.repo, items) {
+                .collectAsStateWithLifecycle(emptyMap(), context = Dispatchers.Main.immediate)
+            val logos = produceUiState<Map<String, String?>>(emptyMap(), model.repo, items) {
                 value = withContext(Dispatchers.IO) {
                     items.distinctBy { it.logo }.associate { it.logo to model.repo.poster(it) }
                 }
@@ -349,7 +349,7 @@ internal fun LiveChannelRow(
     // LazyColumn bounds subscriptions to composed rows (including its small prefetch window).
     val slots = if (item == null) emptyList() else liveProgrammes(model, item, now, 86_400_000L)
     val current = slots.firstOrNull { now >= it.start && now < it.end }
-    val logo by produceState<String?>(null, row.id, row.logo) { value = item?.let { model.repo.poster(it) } }
+    val logo by produceUiState<String?>(null, row.id, row.logo) { value = item?.let { model.repo.poster(it) } }
     val interactions = remember { MutableInteractionSource() }
     val isFocused by interactions.collectIsFocusedAsState()
     LaunchedEffect(item?.id, isFocused) { if (item != null && isFocused) focus() }

@@ -31,6 +31,7 @@ import androidx.compose.ui.semantics.semantics
 import java.text.DateFormat
 import java.util.Date
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.Dispatchers
 
 @Composable
 internal fun Field(
@@ -71,10 +72,10 @@ internal fun Setup(model: LibraryModel, sources: List<Source>, openRestore: () -
     var http by remember { mutableStateOf(false) }
     var pendingDelete by remember { mutableStateOf("") }
     var editing by remember { mutableStateOf<String?>(null) }
-    val busy by model.busy.collectAsState()
-    val notice by model.notice.collectAsState()
-    val stage by model.importProgress.stage.collectAsState()
-    val resolvedAddress by model.importProgress.address.collectAsState()
+    val busy by model.busy.collectAsState(context = Dispatchers.Main.immediate)
+    val notice by model.notice.collectAsState(context = Dispatchers.Main.immediate)
+    val stage by model.importProgress.stage.collectAsState(context = Dispatchers.Main.immediate)
+    val resolvedAddress by model.importProgress.address.collectAsState(context = Dispatchers.Main.immediate)
     LaunchedEffect(resolvedAddress) {
         if (resolvedAddress.isNotEmpty()) address = resolvedAddress
     }
@@ -237,13 +238,13 @@ internal fun Setup(model: LibraryModel, sources: List<Source>, openRestore: () -
             items(sources, key = { it.id }) { source ->
                 var guideInput by remember { mutableStateOf(false) }
                 val limit by
-                    remember(source.id) { model.prefs.connections(source.id) }.collectAsState(1)
+                    remember(source.id) { model.prefs.connections(source.id) }.collectAsState(1, context = Dispatchers.Main.immediate)
                 val configuredLimit by
                     remember(source.id) { model.prefs.text("limit_${source.id}", "1") }
-                        .collectAsState("1")
+                        .collectAsState("1", context = Dispatchers.Main.immediate)
                 val sync by
-                    remember(source.id) { model.prefs.text("sync_${source.id}") }.collectAsState("")
-                val scope = rememberCoroutineScope()
+                    remember(source.id) { model.prefs.text("sync_${source.id}") }.collectAsState("", context = Dispatchers.Main.immediate)
+                val scope = rememberCoroutineScope { Dispatchers.Main.immediate }
                 var guideAddress by remember { mutableStateOf("") }
                 Column {
                     Text(source.name, style = LumenType.cardTitle)

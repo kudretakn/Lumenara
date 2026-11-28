@@ -24,13 +24,15 @@ import androidx.tv.material3.Text
 import dev.lumenara.data.Item
 import dev.lumenara.data.Wp14SeriesCatalog
 import dev.lumenara.design.*
+import java.time.Instant
+import java.time.ZoneId
+import java.time.format.DateTimeFormatter
+import kotlinx.coroutines.withContext
+import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.flow.collect
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
-import java.time.Instant
-import java.time.ZoneId
-import java.time.format.DateTimeFormatter
 
 internal fun liveZapDirection(keyCode: Int, live: Boolean): Int? {
     if (!live) return null
@@ -122,13 +124,15 @@ internal fun BoxScope.FullscreenOverlay(
 ) {
     val seriesCatalog = episodeCatalog ?: rememberWp14SeriesCatalog(if (item.kind == "EPISODE") group else emptyList())
     LaunchedEffect(state, item.kind == "LIVE") {
-        if (item.kind == "LIVE" && !state.hintClaimed) {
-            hintCounterLock.withLock {
-                if (!state.hintClaimed) {
-                    val used = model.prefs.text(LIVE_HINT_USES).first().toIntOrNull()?.coerceIn(0, 3) ?: 0
-                    state.showLiveHint = used < 3
-                    model.prefs.set(LIVE_HINT_USES, (used + 1).coerceAtMost(3).toString())
-                    state.hintClaimed = true
+        withContext(Dispatchers.Main.immediate) {
+            if (item.kind == "LIVE" && !state.hintClaimed) {
+                hintCounterLock.withLock {
+                    if (!state.hintClaimed) {
+                        val used = model.prefs.text(LIVE_HINT_USES).first().toIntOrNull()?.coerceIn(0, 3) ?: 0
+                        state.showLiveHint = used < 3
+                        model.prefs.set(LIVE_HINT_USES, (used + 1).coerceAtMost(3).toString())
+                        state.hintClaimed = true
+                    }
                 }
             }
         }
@@ -143,7 +147,7 @@ internal fun BoxScope.FullscreenOverlay(
     if (!state.guide && state.finished && next != null) {
         Panel(Modifier.align(Alignment.BottomEnd).padding(Spacing.screenHorizontal, Spacing.screenVertical).width(320.dp)) {
             val focus = remember { FocusRequester() }
-            LaunchedEffect(Unit) { focus.requestFocus() }
+            LaunchedEffect(Unit) { focus.requestFocusAfterLayout() }
             LumenButton(next, Modifier.padding(Spacing.cardGap).fillMaxWidth().focusRequester(focus)) {
                 LumenIcon(LumenIcon.Play, contentDescription = null)
                 Column {
@@ -204,7 +208,7 @@ private fun BoxScope.LiveBanner(model: LibraryModel, item: Item, state: Fullscre
     val slots = liveProgrammes(model, item, now / 30_000 * 30_000, 86_400_000)
     val current = slots.firstOrNull { now >= it.start && now < it.end }
     val following = slots.firstOrNull { it.start >= (current?.end ?: now) }
-    val logo by produceState<String?>(null, item.id, item.logo) { value = model.repo.poster(item) }
+    val logo by produceUiState<String?>(null, item.id, item.logo) { value = model.repo.poster(item) }
     Column(Modifier.align(Alignment.BottomCenter).fillMaxWidth()
         .padding(horizontal = Spacing.screenHorizontal, vertical = Spacing.screenVertical),
         verticalArrangement = Arrangement.spacedBy(Spacing.unit)) {
@@ -251,7 +255,7 @@ private fun MiniGuide(model: LibraryModel, playing: Item, state: FullscreenState
     val now by rememberWp14VisibleClock()
     var category by remember { mutableStateOf("") }
     val categories by remember(playing.source) { model.repo.categories("LIVE", playing.source) }
-        .collectAsStateWithLifecycle(emptyList())
+        .collectAsStateWithLifecycle(emptyList(), context = Dispatchers.Main.immediate)
     val choices = (listOf("") + categories).distinct()
     fun changeCategory(delta: Int) {
         val index = choices.indexOf(category).coerceAtLeast(0)
@@ -266,7 +270,7 @@ private fun MiniGuide(model: LibraryModel, playing: Item, state: FullscreenState
     var positioned by remember(channels) { mutableStateOf(false) }
     var focusPending by remember(channels) { mutableStateOf(true) }
     LaunchedEffect(channels, channels[target]) {
-        if (channels[target] != null && !positioned) { list.scrollToItem(target); positioned = true }
+        if (channels[target] != null && !positioned) { list.scrollToItemAfterLayout(target); positioned = true }
     }
     LaunchedEffect(channels, positioned) {
         if (positioned) snapshotFlow { list.layoutInfo.visibleItemsInfo.lastOrNull()?.index }
@@ -297,7 +301,7 @@ private fun MiniGuide(model: LibraryModel, playing: Item, state: FullscreenState
                     val row = channels[index]
                     val isTarget = index == target
                     if (isTarget && positioned && focusPending) LaunchedEffect(category, positioned) {
-                        currentFocus.requestFocus(); focusPending = false
+                        currentFocus.requestFocusAfterLayout(); focusPending = false
                     }
                     LiveChannelRow(model, row, row?.let { numbers[it.id] } ?: (index + 1), now / 30_000 * 30_000,
                         { row?.let { Perf.mark("channel"); state.guide = false; state.showBanner(); select(it, channels.loaded()) } },
