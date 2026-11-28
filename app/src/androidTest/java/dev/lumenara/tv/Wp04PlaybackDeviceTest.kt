@@ -32,25 +32,14 @@ import okio.Buffer
 import org.junit.Assert.*
 import org.junit.Rule
 import org.junit.Test
-import org.junit.rules.TestRule
-import org.junit.rules.Timeout
-import org.junit.runners.model.Statement
 import org.videolan.libvlc.util.VLCVideoLayout
 
 class Wp04PlaybackDeviceTest {
     private val phase = AtomicReference("setup")
     private val lastPlaybackState = AtomicReference("not sampled")
     // Outside the Compose/activity rule: also bounds a stuck clock, key injection or teardown.
-    @get:Rule(order = 0) val deadline = TestRule { base, description ->
-        object : Statement() {
-            override fun evaluate() {
-                try {
-                    Timeout(120, TimeUnit.SECONDS).apply(base, description).evaluate()
-                } catch (failure: Throwable) {
-                    throw AssertionError("WP04 phase=${phase.get()}; ${lastPlaybackState.get()}", failure)
-                }
-            }
-        }
+    @get:Rule(order = 0) val deadline = DeviceTestTimeout(120_000) {
+        "WP04 phase=${phase.get()}; ${lastPlaybackState.get()}"
     }
     @get:Rule(order = 1) val screen = createAndroidComposeRule<MainActivity>()
 

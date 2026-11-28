@@ -170,7 +170,7 @@ internal fun VlcScreen(
     }
     LaunchedEffect(subtitlePlayer, subtitle?.uri) {
         withContext(Dispatchers.Main.immediate) {
-            if (subtitle == null) subtitlePlayer?.let { if (it.spuTrack != -1) it.setSpuTrack(-1) }
+            if (subtitle == null) subtitlePlayer?.takeIf { it === player }?.let { if (it.spuTrack != -1) it.setSpuTrack(-1) }
         }
     }
     LaunchedEffect(context, subtitle?.uri, subtitle?.mimeType) {
@@ -499,6 +499,7 @@ internal fun VlcScreen(
                     if (item.introStartMs >= 0)
                         item {
                             IntroSkip(item, playerUi.position, playerUi.duration) {
+                                if (p !== player) return@IntroSkip
                                 p.setTime(item.introEndMs)
                                 panel = false
                             }
@@ -512,10 +513,10 @@ internal fun VlcScreen(
                     if (playerUi.seekable)
                         item {
                             Column {
-                                PlayerOption(onClick = { p.setTime((p.time - 10000).coerceAtLeast(0)) }) {
+                                PlayerOption(onClick = { if (p === player) p.setTime((p.time - 10000).coerceAtLeast(0)) }) {
                                     Text("−10 sn")
                                 }
-                                PlayerOption(onClick = { p.setTime(p.time + 10000) }) { Text("+10 sn") }
+                                PlayerOption(onClick = { if (p === player) p.setTime(p.time + 10000) }) { Text("+10 sn") }
                             }
                         }
                     item { PlaybackSection("SES") }
@@ -529,6 +530,7 @@ internal fun VlcScreen(
                     }
                     if (audioExpanded) items(audioTracks) { track ->
                         PlayerOption(onClick = {
+                            if (p !== player) return@PlayerOption
                             p.setAudioTrack(track.id)
                             refreshCurrentUi(p)
                             audioExpanded = false
@@ -549,6 +551,7 @@ internal fun VlcScreen(
                     }
                     if (textExpanded) items(textTracks) { track ->
                         PlayerOption(onClick = {
+                            if (p !== player) return@PlayerOption
                             p.setSpuTrack(track.id)
                             refreshCurrentUi(p)
                             textExpanded = false
