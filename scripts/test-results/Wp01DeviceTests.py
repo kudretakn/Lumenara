@@ -205,6 +205,41 @@ def run_device(args):
                          "seconds": round(time.monotonic() - start, 3)})
         return log, code
 
+    def timeout_diagnostics(name, test):
+        # Capture BEFORE force-stop. A late end-of-shard logcat can have rotated,
+        # and a crash can leave am instrument waiting even after the app has died.
+        # At most 20s, sharing the original deadline; retain most of the final
+        # reserve for the usual artifact collection even at total-budget expiry.
+        ends = time.monotonic() + min(20, deadline.remaining(artifacts=True) / 4)
+        files, notes = [], ["Timed out: " + test, "App package: " + package]
+
+        def capture(suffix, argv, cap):
+            log, code = command(name + "-timeout-" + suffix, argv,
+                                min(cap, max(0.001, ends - time.monotonic())), artifacts=True)
+            files.append(log.name)
+            return log, code
+
+        pid_log, code = capture("pid", ["shell", "pidof", package], 2)
+        raw_pids = pid_log.read_text(encoding="utf-8", errors="replace").split()
+        pids = list(dict.fromkeys(raw_pids)) if code == 0 and raw_pids and all(
+            re.fullmatch(r"[1-9][0-9]*", pid) for pid in raw_pids) else []
+        if not pids:
+            notes.append("No live app PID found (pidof exit " + str(code) + "); inspect timeout logcat for a crash.")
+        for pid in pids:
+            # debuggerd writes the backtraces directly to this artifact, independent
+            # of logd/ANR trace permissions. Preserve failures, too (e.g. ptrace denied).
+            # Leave time for the fallback and logcat even if debuggerd itself hangs.
+            _, dump_code = capture("threads-" + pid, ["shell", "debuggerd", "-b", pid],
+                                   min(10, max(0.001, (ends - time.monotonic()) * 0.6)))
+            notes.append("PID " + pid + " debuggerd exit " + str(dump_code))
+            if dump_code != 0:
+                # Best effort Java dump if native backtracing is unavailable.
+                capture("sigquit-" + pid, ["shell", "kill", "-3", pid], 2)
+        capture("logcat", ["logcat", "-d", "-v", "threadtime"], 5)
+        note_log = out / (name + "-timeout.txt")
+        note_log.write_text("\n".join(notes) + "\n", encoding="utf-8")
+        return [note_log.name] + files
+
     def instrument(name, extra, test=None):
         log, code = command(name, ["shell", "am", "instrument", "-w", "-r"] + extra + [runner],
                             180 if name == "test-list" else (args.test_timeout or 1680))
@@ -213,6 +248,7 @@ def run_device(args):
         if test is not None and code == 124:
             parsed["results"][test] = "TIMEOUT"
             parsed["errors"].append("Per-test invocation timed out: " + test)
+            parsed["timeout_diagnostics"] = timeout_diagnostics(name, test)
         if test is not None and (code != 0 or parsed["errors"]):
             # Killing adb alone need not stop native code on the emulator. Do this
             # before continuing/retrying; each stop still shares the total deadline.
@@ -223,6 +259,7 @@ def run_device(args):
 
     try:
         for name, argv in [
+            ("logcat-size", ["logcat", "-G", "16M"]),
             ("logcat-clear", ["logcat", "-c"]),
             ("animation-window", ["shell", "settings", "put", "global", "window_animation_scale", "0"]),
             ("animation-transition", ["shell", "settings", "put", "global", "transition_animation_scale", "0"]),

@@ -33,7 +33,12 @@ internal class LiveRetry(private val scope: CoroutineScope, private val preview:
         count++
         ownership?.item?.retryCount = count
         reconnecting = true
-        pending = scope.launch { delay(wait); generation++; ownership?.item?.retryGeneration = generation }
+        pending = scope.launch(Dispatchers.Main.immediate) {
+            delay(wait)
+            requireMainThread()
+            generation++
+            ownership?.item?.retryGeneration = generation
+        }
         return true
     }
     fun stop() { pending?.cancel(); pending = null; reconnecting = false }

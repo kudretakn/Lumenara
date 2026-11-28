@@ -39,3 +39,12 @@ elif (fixture.get("artifact_failure")
     sys.exit(failure["exit_code"])
 elif os.environ.get("WP01_HANG_ARTIFACTS") and ("pull" in args or ("logcat" in args and "-d" in args)):
     time.sleep(5)
+elif "pidof" in args:
+    pids = fixture.get("diagnostics", {}).get("pids", "4242")
+    print(pids, flush=True)
+    sys.exit(0 if pids else 1)
+elif "debuggerd" in args:
+    dump = fixture.get("diagnostics", {}).get("dump", {})
+    print(dump.get("text", "WP01 fake app thread backtrace"), flush=True)
+    time.sleep(dump.get("sleep", 0))
+    sys.exit(dump.get("exit_code", 0))

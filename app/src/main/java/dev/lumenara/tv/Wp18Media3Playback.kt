@@ -56,7 +56,8 @@ internal class Wp18Media3Playback(
     suspend fun run(item: Item, session: PlaybackOwnership, binding: PlaybackOwnership.Binding,
         preview: Boolean, multi: Boolean, retry: LiveRetry, subtitle: MediaItem.SubtitleConfiguration?,
         liveUrls: LiveUrlCache?, decoderFailure: (Long) -> Unit,
-        awaitPreviousInput: suspend () -> Unit) = kotlinx.coroutines.coroutineScope {
+        awaitPreviousInput: suspend () -> Unit) = withContext(Dispatchers.Main.immediate) {
+        requireMainThread()
         session.configureProgress { model.progress(item, it.position, it.duration) }
         finish()
         activeBinding = binding
@@ -112,7 +113,11 @@ internal class Wp18Media3Playback(
                             .setTrackTypeDisabled(C.TRACK_TYPE_TEXT, textPreference == "off" || textPreference.isBlank() && dubbed)
                             .build()
                         val inputId = java.util.UUID.randomUUID().toString()
-                        fun ownsInput() = session.owns(binding, engine.currentMediaItem?.mediaId)
+                        fun ownsInput(): Boolean {
+                            // Player.Listener and AnalyticsListener use the player's Main looper.
+                            requireMainThread()
+                            return session.owns(binding, engine.currentMediaItem?.mediaId)
+                        }
                         var recorded = false
                         var formats = ""
                         fun reconnect() {
@@ -254,10 +259,12 @@ internal class Wp18Media3Playback(
                                     val timeline = eventTime.timeline
                                     val actualId = if (timeline.isEmpty) null else timeline.getWindow(
                                         eventTime.windowIndex, Timeline.Window()).mediaItem.mediaId
-                                    if (ownsInput() && selectedFormat.accept(actualId, format.frameRate)) {
-                                        inputFormat.set(format)
-                                        frameRate = selectedFormat.frameRate
-                                        videoFormat(Wp18VideoLoad(format.sampleMimeType, format.width, format.height, format.frameRate))
+                                    playbackScope.launch(Dispatchers.Main.immediate) {
+                                        if (ownsInput() && selectedFormat.accept(actualId, format.frameRate)) {
+                                            inputFormat.set(format)
+                                            frameRate = selectedFormat.frameRate
+                                            videoFormat(Wp18VideoLoad(format.sampleMimeType, format.width, format.height, format.frameRate))
+                                        }
                                     }
                                 }
                             }
@@ -321,12 +328,13 @@ internal class Wp18Media3Playback(
     }
     suspend fun observeSubtitles(binding: PlaybackOwnership.Binding, session: PlaybackOwnership,
         preview: Boolean, multi: Boolean) {
-        val engine = player ?: return
         if (preview || multi) return
         withContext(Dispatchers.Main.immediate) {
+            val engine = player ?: return@withContext
             val period = androidx.media3.common.Timeline.Period()
             var revision = 0L
             fun clockState(): Wp14SubtitleClockState {
+                requireMainThread()
                 val owned = session.owns(binding, engine.currentMediaItem?.mediaId)
                 return Wp14SubtitleClockState(owned && engine.currentTracks.groups.any {
                     it.type == C.TRACK_TYPE_TEXT && it.isSelected
@@ -335,6 +343,7 @@ internal class Wp18Media3Playback(
             val clockEvents = kotlinx.coroutines.flow.MutableStateFlow(clockState())
             val listener = object : Player.Listener {
                 override fun onEvents(player: Player, events: Player.Events) {
+                    requireMainThread()
                     if (session.owns(binding, engine.currentMediaItem?.mediaId))
                         clockEvents.value = clockState()
                 }
