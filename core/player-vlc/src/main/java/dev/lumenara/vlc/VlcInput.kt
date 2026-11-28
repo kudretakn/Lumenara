@@ -167,8 +167,12 @@ private constructor(
                         onFailure = { e -> android.util.Log.w("LumenaraVlc",
                             "TS input read failed: ${e.javaClass.simpleName}") },
                     )
-                    thread(name = "lumenara-ts", isDaemon = true) { pump.run() }
-                    return VlcInput(pipe[0], selectedDemux, pump::diagnosticState) { pump.cancel() }
+                    val input = VlcInput(pipe[0], selectedDemux, pump::diagnosticState) { pump.cancel() }
+                    thread(name = "lumenara-ts", isDaemon = true) {
+                        pump.run()
+                        android.util.Log.d("LumenaraVlc", "TS input pump ended ${input.diagnosticState()}")
+                    }
+                    return input
                 } catch (e: Exception) {
                     calls.cancel()
                     response.close()
