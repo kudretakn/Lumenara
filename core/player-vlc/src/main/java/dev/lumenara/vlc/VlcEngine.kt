@@ -80,7 +80,9 @@ class VlcEngine(private val context: Context, private val network: PlaybackNetwo
             val lib = trace("runtime-get") { VlcRuntime.get(context) }
             ensureActive()
             val p = lifecycle.acquire { trace("player-create") { MediaPlayer(lib) } }
-            input = trace("input-open") { VlcInput.openCancellable(context, address, allowHttp, network) }
+            trace("input-open") {
+                VlcInput.openCancellable(context, address, allowHttp, network).also { input = it }
+            }
             ensureActive()
             val media = Media(lib, checkNotNull(input).descriptor.fileDescriptor)
             try {

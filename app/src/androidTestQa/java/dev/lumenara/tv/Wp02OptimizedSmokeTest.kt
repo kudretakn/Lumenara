@@ -500,7 +500,10 @@ class Wp02OptimizedSmokeTest {
         val began = SystemClock.uptimeMillis()
         var recent = emptyList<String>()
         val diagnostics = { recent.takeLast(50).joinToString("\n") }
-        await("VLC decoded frame: $journey", 20_000, onTimeout = diagnostics) {
+        // A successful x86 device trace took 14.5s from play() to its first frame.
+        // Allow 30s for output creation and retain the original 60s displayed-frame budget.
+        // Concrete native vout errors still fail on the first poll, without using either budget.
+        await("VLC decoded frame: $journey", 60_000, onTimeout = diagnostics) {
             val log = vlcLog()
             recent = log.drop(before.lines)
             // This per-input signal comes from displayedPictures > 0, independently of zap tokens.
@@ -510,9 +513,9 @@ class Wp02OptimizedSmokeTest {
                         it.contains("buffer deadlock prevented")
                 }
                 if (voutError != null) fail("VLC video output failed before a decoded frame: $journey\n${diagnostics()}")
-                if (SystemClock.uptimeMillis() - began >= 10_000 &&
+                if (SystemClock.uptimeMillis() - began >= 30_000 &&
                     recent.none { it.contains("playback vout count=") && !it.contains("vout count=0 ") }) {
-                    fail("VLC video output missing after 10s: $journey; no Vout>0 or decoded frame\n${diagnostics()}")
+                    fail("VLC video output missing after 30s: $journey; no Vout>0 or decoded frame\n${diagnostics()}")
                 }
                 false
             }

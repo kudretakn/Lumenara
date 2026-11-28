@@ -144,9 +144,10 @@ internal class Wp18VlcPlayback(private val context: Context, private val model: 
                                 when (event.type) {
                                     MediaPlayer.Event.Opening -> {
                                         nativePlaying = false
+                                        // Invalidate subtitle/UI work for this same input; this never opens media.
                                         mediaGeneration++
                                         trackRevision++
-                                        android.util.Log.d("LumenaraVlc", "playback Opening generation=$mediaGeneration")
+                                        android.util.Log.d("LumenaraVlc", "playback Opening generation=$mediaGeneration binding=$bindingId ${adapter.diagnosticState()}")
                                     }
                                     MediaPlayer.Event.Buffering -> {
                                         buffering = event.buffering < 100f
@@ -232,18 +233,22 @@ internal class Wp18VlcPlayback(private val context: Context, private val model: 
                         // libVLC may also call play() from its surface-created callback.
                         // Serialize that callback and the initial request on Main.
                         if (session.wantsPlay) focusOwner.play() else focusOwner.pause()
-                        android.util.Log.d("LumenaraVlc", "playback play requested generation=$mediaGeneration")
+                        android.util.Log.d("LumenaraVlc", "playback play requested generation=$mediaGeneration binding=$bindingId ${adapter.diagnosticState()}")
                     }
                     // Vout only means output creation. Stats are explicitly enabled by VlcRuntime.
                     // Read native stats off Main, with a fixed bound and attempt-owned cancellation.
                     launch(Dispatchers.IO) {
                         val media = p.media
+                        val began = android.os.SystemClock.elapsedRealtime()
+                        var nextDiagnosticMs = 5_000L
                         try {
-                            repeat(600) {
+                            // Match the smoke's 60s frame budget, including cold x86 decoder startup.
+                            repeat(1_200) {
                                 ensureActive()
+                                val stats = media?.stats
                                 // Position/audio progress can prepare the watchdog before video
                                 // renders. Every input (also an engine switch) needs its own frame.
-                                if ((media?.stats?.displayedPictures ?: 0) > 0) {
+                                if ((stats?.displayedPictures ?: 0) > 0) {
                                     withContext(Dispatchers.Main.immediate) {
                                         requireMainThread()
                                         if (!ownStop && p === player && session.owns(binding, bindingId)) {
@@ -253,6 +258,14 @@ internal class Wp18VlcPlayback(private val context: Context, private val model: 
                                         }
                                     }
                                     return@launch
+                                }
+                                val waitedMs = android.os.SystemClock.elapsedRealtime() - began
+                                if (waitedMs >= nextDiagnosticMs) {
+                                    android.util.Log.d("LumenaraVlc", "playback video-wait binding=$bindingId waitedMs=$waitedMs " +
+                                        "nativeReadBytes=${stats?.readBytes} demuxReadBytes=${stats?.demuxReadBytes} " +
+                                        "decodedVideo=${stats?.decodedVideo} displayedPictures=${stats?.displayedPictures} " +
+                                        adapter.diagnosticState())
+                                    nextDiagnosticMs += 5_000
                                 }
                                 delay(50)
                             }

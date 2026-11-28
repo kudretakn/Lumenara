@@ -19,6 +19,21 @@ includes libVLC's waiting-for-surfaces state: native play is deferred until
 before detaching, so a late surface callback cannot restart a stopping input.
 DPAD focus/layout effects do not own video attachment.
 
+TS uses a blocking pipe: a deferred play backpressures the writer, and closing
+the writer at HTTP EOF preserves buffered bytes for a later reader. The read fd
+stays owned until native stop returns. Pump completion logs include source bytes,
+completed pipe-write bytes, EOF and failure state; pending-video logs add native
+read/demux/decoder counters every five seconds. The UI media-generation counter
+increments at binding and again on `Opening` to invalidate subtitle work; this
+does not reopen the input. Logs include the binding and input ids to distinguish
+that counter from a new open.
+
+The optimized smoke fails immediately on native vout errors, allows 30 seconds
+without a positive Vout or displayed frame, and requires a displayed frame within
+60 seconds even when Vout is positive. A successful x86 device trace took about
+14.5 seconds from play to its first frame, exceeding the former 10-second cutoff.
+The input's video-stat observer covers the same 60-second frame budget.
+
 JNI cannot be cancelled with a coroutine timeout. A dedicated daemon owns each
 stop and its exact player/input pair; the coroutine waits at most 10 seconds. On
 timeout, a log contains only the operation budget and cached input state. The
