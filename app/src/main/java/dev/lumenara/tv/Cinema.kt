@@ -22,7 +22,7 @@ internal fun cinemaInfo(model: LibraryModel, item: Item?): MovieInfo {
     if (item == null) return MovieInfo()
     return key(item.id) {
         val info by
-            produceState(MovieInfo.from(item), item) {
+            produceUiState(MovieInfo.from(item), item) {
                 delay(
                     350
                 ) // Avoid metadata requests while the remote is moving quickly through a shelf.
@@ -46,7 +46,7 @@ internal fun CinemaBackdrop(
     dim: Boolean = false,
 ) {
     val address by
-        produceState<Pair<String, Boolean>?>(null, item?.id, item?.backdrop, info.backdrop) {
+        produceUiState<Pair<String, Boolean>?>(null, item?.id, item?.backdrop, info.backdrop) {
             value = item?.let {
                 val wide = model.repo.backdrop(it) ?: info.backdrop.takeIf(String::isNotBlank)
                 if (wide != null) wide to false

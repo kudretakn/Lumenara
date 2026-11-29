@@ -9,7 +9,6 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.layout.ContentScale
-import androidx.compose.ui.layout.onSizeChanged
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.IntSize
@@ -18,12 +17,13 @@ import androidx.tv.material3.Text
 import coil.compose.AsyncImage
 import dev.lumenara.data.Item
 import dev.lumenara.design.*
+import kotlinx.coroutines.Dispatchers
 
 /** Hub-local equivalent of ChannelLogo, with terminal draw tracking (ChannelCard is another WP). */
 @Composable
 internal fun Wp05HubChannelArtwork(model: LibraryModel, item: Item, address: String) {
     val context = LocalContext.current
-    val sources by model.sources.collectAsStateWithLifecycle()
+    val sources by model.sources.collectAsStateWithLifecycle(context = Dispatchers.Main.immediate)
     val permitted = sources?.firstOrNull { it.id == item.source }?.allowHttp == true
     var size by remember { mutableStateOf(IntSize.Zero) }
     val request = remember(context, address, size, permitted) {
@@ -35,7 +35,7 @@ internal fun Wp05HubChannelArtwork(model: LibraryModel, item: Item, address: Str
     var settled by remember(request) { mutableStateOf(false) }
     val tones = listOf(0xFF1E2430, 0xFF2A1F24, 0xFF1F2A24, 0xFF2B2619, 0xFF24202E, 0xFF1C2A2B)
     val tone = Color(tones[Math.floorMod(item.title.hashCode(), tones.size)])
-    Box(Modifier.fillMaxSize().onSizeChanged { size = it }
+    Box(Modifier.fillMaxSize().onSizeChangedAfterLayout { size = it }
         .clip(RoundedCornerShape(Radii.channelLogo))
         .background(if (loaded) LumenColors.surface3 else tone)
         .wp05HubImageDraw(item.id to request, settled), contentAlignment = Alignment.Center) {

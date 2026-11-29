@@ -73,12 +73,12 @@ internal fun CategoryGrid(title: String, entries: List<CategoryEntry>?, choose: 
     val target = rows.indexOfFirst { it.id == restoreId }.coerceAtLeast(0)
     BackHandler(searching) { searching = false; query = ""; restoreSearch = true }
     LaunchedEffect(searching) {
-        if (searching) searchField.requestFocus()
-        else if (restoreSearch) { searchButton.requestFocus(); restoreSearch = false }
+        if (searching) searchField.requestFocusAfterLayout()
+        else if (restoreSearch) { searchButton.requestFocusAfterLayout(); restoreSearch = false }
     }
     LaunchedEffect(rows) {
         if (!positioned && rows.isNotEmpty()) {
-            grid.scrollToItem(target)
+            grid.scrollToItemAfterLayout(target)
             positioned = true
         }
     }

@@ -28,9 +28,9 @@ import java.util.concurrent.TimeUnit
 import javax.net.ssl.SSLServerSocket
 import kotlin.time.Duration.Companion.minutes
 import kotlin.time.TimeSource
-import kotlinx.coroutines.*
 import okhttp3.tls.HandshakeCertificates
 import okhttp3.tls.HeldCertificate
+import kotlinx.coroutines.*
 
 internal data class Paired(val name: String, val spec: SourceSpec)
 
@@ -262,31 +262,33 @@ internal fun PairPanel(model: LibraryModel, finish: () -> Unit) {
     var session by remember { mutableStateOf<PairSession?>(null) }
     var status by remember { mutableStateOf("Yerel oturum açılıyor…") }
     val owner = androidx.lifecycle.compose.LocalLifecycleOwner.current
-    val lifecycle by owner.lifecycle.currentStateFlow.collectAsState()
+    val lifecycle by owner.lifecycle.currentStateFlow.collectAsState(context = Dispatchers.Main.immediate)
     LaunchedEffect(lifecycle) {
-        if (!lifecycle.isAtLeast(androidx.lifecycle.Lifecycle.State.RESUMED)) return@LaunchedEffect
-        var opened: PairSession? = null
-        try {
-            val active =
-                withContext(Dispatchers.IO) { PairSession.create(context).also { opened = it } }
-            session = active
-            val paired = withContext(Dispatchers.IO) { active.receive() }
-            if (paired != null) {
-                model.job("Telefon kaynağı eklendi.") {
-                    model.repo.add(paired.name, paired.spec)
-                    finish()
-                }
-                status = "Kaynak sınanıyor…"
-            } else status = "Oturum kapandı. Yeni bir kod için yeniden açın."
-        } catch (e: CancellationException) {
-            throw e
-        } catch (e: PairingCreationException) {
-            status = pairingFailureMessage(e.reason)
-        } catch (_: Exception) {
-            status = pairingFailureMessage(PairingFailureReason.OTHER)
-        } finally {
-            opened?.close()
-            session = null
+        withContext(Dispatchers.Main.immediate) ui@{
+            if (!lifecycle.isAtLeast(androidx.lifecycle.Lifecycle.State.RESUMED)) return@ui
+            var opened: PairSession? = null
+            try {
+                val active =
+                    withContext(Dispatchers.IO) { PairSession.create(context).also { opened = it } }
+                session = active
+                val paired = withContext(Dispatchers.IO) { active.receive() }
+                if (paired != null) {
+                    model.job("Telefon kaynağı eklendi.") {
+                        model.repo.add(paired.name, paired.spec)
+                        finish()
+                    }
+                    status = "Kaynak sınanıyor…"
+                } else status = "Oturum kapandı. Yeni bir kod için yeniden açın."
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: PairingCreationException) {
+                status = pairingFailureMessage(e.reason)
+            } catch (_: Exception) {
+                status = pairingFailureMessage(PairingFailureReason.OTHER)
+            } finally {
+                opened?.close()
+                session = null
+            }
         }
     }
     DisposableEffect(lifecycle) { onDispose { session?.close() } }

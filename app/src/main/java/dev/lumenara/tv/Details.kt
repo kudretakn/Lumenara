@@ -23,6 +23,8 @@ import androidx.tv.material3.Text
 import dev.lumenara.catalog.productionName
 import dev.lumenara.data.*
 import dev.lumenara.design.*
+import kotlinx.coroutines.withContext
+import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.launch
 
@@ -33,8 +35,8 @@ internal fun Details(model: LibraryModel, item: Item, play: (Item, List<Item>) -
         return
     }
     val mark by remember(item.id) { model.repo.library.observeMark(item.id) }
-        .collectAsStateWithLifecycle(null)
-    val info by produceState(MovieInfo.from(item), item.id) {
+        .collectAsStateWithLifecycle(null, context = Dispatchers.Main.immediate)
+    val info by produceUiState(MovieInfo.from(item), item.id) {
         try { value = model.repo.details(item) }
         catch (e: CancellationException) { throw e }
         catch (_: Exception) { model.notice.value = "Ek film bilgileri alınamadı." }
@@ -144,16 +146,18 @@ private fun DetailVersionPicker(model: LibraryModel, item: Item) {
     var saving by remember { mutableStateOf(false) }
     var restore by remember { mutableStateOf(false) }
     val trigger = remember { FocusRequester() }
-    val scope = rememberCoroutineScope()
+    val scope = rememberCoroutineScope { Dispatchers.Main.immediate }
     LaunchedEffect(item.id) {
-        try {
-            choices = model.repo.versions(item)
-            chosen = model.repo.production(model.repo.selectedVersion(item)).id
-        } catch (e: CancellationException) { throw e }
-        catch (_: Exception) { model.notice.value = "Sürüm bilgisi alınamadı." }
+        withContext(Dispatchers.Main.immediate) {
+            try {
+                choices = model.repo.versions(item)
+                chosen = model.repo.production(model.repo.selectedVersion(item)).id
+            } catch (e: CancellationException) { throw e }
+            catch (_: Exception) { model.notice.value = "Sürüm bilgisi alınamadı." }
+        }
     }
     LaunchedEffect(expanded, restore) {
-        if (!expanded && restore) { trigger.requestFocus(); restore = false }
+        if (!expanded && restore) { trigger.requestFocusAfterLayout(); restore = false }
     }
     fun dismiss() { if (!saving) { expanded = false; restore = true } }
     BackHandler(expanded) { dismiss() }

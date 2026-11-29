@@ -49,7 +49,7 @@ internal class LiveRetry(private val scope: CoroutineScope, private val preview:
 
 @Composable
 internal fun rememberLiveRetry(id: String, preview: Boolean = false, ownership: PlaybackOwnership? = null): LiveRetry {
-    val scope = rememberCoroutineScope()
+    val scope = rememberCoroutineScope { Dispatchers.Main.immediate }
     val retry = remember(id, preview, ownership) { LiveRetry(scope, preview, ownership) }
     DisposableEffect(retry) { onDispose { retry.dispose() } }
     return retry
@@ -66,8 +66,9 @@ internal fun BoxScope.Reconnecting(retry: LiveRetry) {
 @Composable
 internal fun liveChannelNumbers(model: LibraryModel, source: String, rows: List<Item>): Map<String, Int> {
     val ids = rows.map { it.id }.distinct()
+    // IO emissions must not publish snapshots on the test rule's unconfined dispatcher.
     val numbers by remember(source, rows) { model.repo.liveChannelNumbers(source, ids) }
-        .collectAsStateWithLifecycle(emptyMap())
+        .collectAsStateWithLifecycle(emptyMap(), context = Dispatchers.Main.immediate)
     return numbers
 }
 
@@ -110,7 +111,7 @@ internal class LiveNumberControl {
 internal fun rememberLiveNumberControl(model: LibraryModel, source: String,
     currentId: String? = null, select: (Item, List<Item>) -> Unit): LiveNumberControl {
     val state = remember(source) { LiveNumberControl() }
-    val scope = rememberCoroutineScope()
+    val scope = rememberCoroutineScope { Dispatchers.Main.immediate }
     var selection by remember { mutableStateOf<Job?>(null) }
     DisposableEffect(state) { onDispose { selection?.cancel() } }
     val currentSelect by rememberUpdatedState(select)
