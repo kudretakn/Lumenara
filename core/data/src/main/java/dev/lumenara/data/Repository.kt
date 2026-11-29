@@ -371,6 +371,9 @@ class Repository private constructor(private val context: Context, private val d
             ?: kotlinx.coroutines.runBlocking { awaitReady(context) }
     }
 
+    suspend fun probeSourceAccount(spec: SourceSpec, progress: ImportProgress? = null): XtreamAccount? =
+        importCoordinator.probeAccount(spec, progress)
+
     suspend fun add(name: String, spec: SourceSpec, progress: ImportProgress? = null) = importCoordinator.add(name, spec, progress)
 
     suspend fun refresh(id: String, progress: ImportProgress? = null) = importCoordinator.refresh(id, progress)
@@ -398,7 +401,7 @@ class Repository private constructor(private val context: Context, private val d
                     slot.end,
                     System.currentTimeMillis(),
                     channel.archiveZone,
-                    source.allowHttp,
+                    true,
                 ) ?: throw SourceFailure("Program sağlayıcının arşiv aralığında değil.")
             channel.copy(
                 title = "${channel.title} · ${slot.title}",

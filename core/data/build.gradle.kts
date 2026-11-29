@@ -17,6 +17,7 @@ android {
 room { schemaDirectory("$projectDir/schemas") }
 dependencies {
     api(project(":core:catalog"))
+    implementation(project(":core:player-api"))
     implementation(libs.room.runtime)
     ksp(libs.room.compiler)
     implementation(libs.room.ktx)

@@ -14,7 +14,7 @@ import org.videolan.libvlc.util.VLCVideoLayout
 
 /** Owns an attempt from cancellable preparation through native stop and descriptor close. */
 internal class Wp18VlcPlayback(private val context: Context, private val model: LibraryModel) {
-    private val adapter = VlcEngine(context, PlaybackNetwork { Transport.client(it) })
+    private val adapter = VlcEngine(context, PlaybackNetwork { Transport.providerClient() })
     var player by mutableStateOf<MediaPlayer?>(null)
         private set
     var outputGeneration by mutableLongStateOf(0L)
@@ -55,7 +55,7 @@ internal class Wp18VlcPlayback(private val context: Context, private val model: 
         }
     }
     suspend fun run(item: Item, session: PlaybackOwnership, retry: LiveRetry, layout: VLCVideoLayout, layoutGeneration: Long,
-        liveUrls: LiveUrlCache, unsupportedLive: (() -> Unit)?) = withContext(Dispatchers.Main.immediate) {
+        liveUrls: LiveUrlCache, unsupportedLive: (() -> Unit)?) = model.setupPlayback.playback { withContext(Dispatchers.Main.immediate) {
         // Compose effects can use a test/prefetch dispatcher. Own all session/UI writes on Main.
         requireMainThread()
         session.configureProgress { model.progress(item, it.position, it.duration) }
@@ -321,5 +321,5 @@ internal class Wp18VlcPlayback(private val context: Context, private val model: 
                 }
             }
         }
-    }
+    } }
 }

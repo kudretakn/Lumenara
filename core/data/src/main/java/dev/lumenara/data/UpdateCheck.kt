@@ -32,7 +32,7 @@ internal data class UpdateState(val tag: String = "", val etag: String = "", val
 internal class UpdateChecker(
     private val apiBase: HttpUrl = "https://api.github.com/".toHttpUrl(),
     private val webBase: HttpUrl = "https://github.com/".toHttpUrl(),
-    private val client: OkHttpClient = Transport.client(false),
+    private val client: OkHttpClient = Transport.serviceClient(),
     private val now: () -> Long = System::currentTimeMillis,
 ) {
     private data class ApiRelease(val release: JSONObject? = null, val etag: String = "",

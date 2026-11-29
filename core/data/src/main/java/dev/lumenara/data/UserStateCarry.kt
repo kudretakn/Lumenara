@@ -50,6 +50,7 @@ internal class UserStateCarry(
 
     // Also used for a cancelled add after its catalog committed: re-save recovered state before cleanup.
     suspend fun removeUnlocked(id: String) {
+        preferences.set("account_$id", "")
         val source = library.source(id) ?: return
         val spec = decodeRemovalSnapshot { SourceSpec.decode(vault.decrypt(source.endpoint)) } ?: run {
             library.deleteSource(id)

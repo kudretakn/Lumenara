@@ -108,6 +108,7 @@ androidx.localbroadcastmanager:localbroadcastmanager:1.0.0=benchmarkReleaseTeste
 androidx.media3:media3-common:1.10.1=benchmarkReleaseTestedApks,nonMinifiedReleaseTestedApks
 androidx.media3:media3-container:1.10.1=benchmarkReleaseTestedApks,nonMinifiedReleaseTestedApks
 androidx.media3:media3-database:1.10.1=benchmarkReleaseTestedApks,nonMinifiedReleaseTestedApks
+androidx.media3:media3-datasource-okhttp:1.10.1=benchmarkReleaseTestedApks,nonMinifiedReleaseTestedApks
 androidx.media3:media3-datasource:1.10.1=benchmarkReleaseTestedApks,nonMinifiedReleaseTestedApks
 androidx.media3:media3-decoder:1.10.1=benchmarkReleaseTestedApks,nonMinifiedReleaseTestedApks
 androidx.media3:media3-exoplayer-dash:1.10.1=benchmarkReleaseTestedApks,nonMinifiedReleaseTestedApks

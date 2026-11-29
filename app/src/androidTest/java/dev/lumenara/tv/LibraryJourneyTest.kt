@@ -87,14 +87,10 @@ class LibraryJourneyTest {
                 assertTrue("Ekran görüntüsü: $name", device.takeScreenshot(image))
             }
             try {
-                select("Liste adresi gir")
-                val fields = screen.onAllNodes(hasSetTextAction())
-                fields[0].performTextReplacement(name)
-                fields[1].performTextReplacement(server.url("/list").toString())
-                select("Gelişmiş")
-                select("HTTP uyumluluğu · Kapalı")
-                button("HTTP uyumluluğu · Açık").assertExists()
-                select("Bağlantıyı sına ve ekle")
+                select("Kaynak ekle")
+                screen.onNodeWithTag("setup-name").performTextReplacement(name)
+                screen.onNodeWithTag("setup-address").performTextReplacement(server.url("/list").toString())
+                select("Bağlantıyı dene ve kaydet")
                 button("Canlı TV").assertExists()
                 val channel = runBlocking {
                     val source = repo.library.snapshot().single { it.name == name }

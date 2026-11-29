@@ -125,7 +125,7 @@ object Updates {
         }
 
     internal fun downloadApk(url: String, file: File,
-        client: OkHttpClient = Transport.client(false)): String {
+        client: OkHttpClient = Transport.serviceClient()): String {
         val hash = MessageDigest.getInstance("SHA-256")
         client.newCall(Request.Builder().url(url).build()).execute().use {
             if (!it.isSuccessful) throw SourceFailure("APK indirilemedi (HTTP ${it.code})")

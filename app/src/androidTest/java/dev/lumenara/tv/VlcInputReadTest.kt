@@ -26,7 +26,9 @@ class VlcInputReadTest {
             server.enqueue(MockResponse().setBody(Buffer().write(bytes)))
             server.start()
             val context = InstrumentationRegistry.getInstrumentation().targetContext
-            VlcInput.open(context, server.url("/short.ts").toString(), true).use { input ->
+            VlcInput.open(context, server.url("/short.ts").toString(), false).use { input ->
+                assertEquals(dev.lumenara.player.api.ProviderHttp.USER_AGENT,
+                    server.takeRequest(2, TimeUnit.SECONDS)?.getHeader("User-Agent"))
                 awaitPump(input, "finished")
                 assertTrue(input.diagnosticState().contains("pipeBytes=188 eof=true failed=false"))
                 // Match fd:// access: duplicate the read fd only after the writer has closed.
@@ -108,6 +110,7 @@ class VlcInputReadTest {
         MockWebServer().use { server ->
             server.dispatcher = object : Dispatcher() {
                 override fun dispatch(request: RecordedRequest): MockResponse {
+                    assertEquals(dev.lumenara.player.api.ProviderHttp.USER_AGENT, request.getHeader("User-Agent"))
                     val range = checkNotNull(request.getHeader("Range")).removePrefix("bytes=")
                     val start = range.substringBefore('-').toInt()
                     val end = range.substringAfter('-').toIntOrNull() ?: bytes.lastIndex

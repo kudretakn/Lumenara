@@ -58,4 +58,9 @@
     <string name="settings_group_storage">Depolama</string>
     <string name="settings_group_updates">Güncellemeler</string>
     <string name="settings_group_about">Hakkında</string>
+    <string name="setup_add_source">Kaynak ekle</string>
+    <string name="setup_address">Sağlayıcı veya liste adresi</string>
+    <string name="setup_address_help">M3U, panel veya get.php bağlantısını yapıştırın. Türünü otomatik buluruz.</string>
+    <string name="setup_optional_name">Liste adı (isteğe bağlı)</string>
+    <string name="setup_test_save">Bağlantıyı dene ve kaydet</string>
 </resources>

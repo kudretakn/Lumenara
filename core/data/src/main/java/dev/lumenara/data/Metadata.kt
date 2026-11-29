@@ -169,7 +169,7 @@ internal class Metadata(private val context: Context, private val vault: Vault) 
         query.forEach { (k, v) -> builder.addQueryParameter(k, v) }
         val request =
             Request.Builder().url(builder.build()).header("Authorization", "Bearer $token").build()
-        return Transport.client(false).newCall(request).execute().use {
+        return Transport.serviceClient().newCall(request).execute().use {
             if (it.code == 429) {
                 val seconds = it.header("Retry-After")?.toLongOrNull()?.coerceIn(1, 86400) ?: 60L
                 retryAt = System.currentTimeMillis() + seconds * 1000

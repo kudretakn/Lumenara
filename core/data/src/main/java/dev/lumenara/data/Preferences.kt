@@ -86,6 +86,9 @@ class Preferences internal constructor(
         }
     }
 
+    // HTTP permission was source-owned (SourceSpec.http / Source.allowHttp), never a
+    // DataStore setting. Preserve old/unknown entries and backup values losslessly;
+    // provider transports now ignore that flag, so no destructive preference migration.
     /** Compatibility view for playback and older callers; storage uses fixed choice IDs. */
     fun text(key: String, fallback: String = "") =
         data.map { Wp17SettingIds.legacy(key, it[stringPreferencesKey(key)] ?: fallback) }

@@ -53,7 +53,7 @@ class RedirectTest {
     }
 
     @Test
-    fun followsHttpsToHttpOnlyForAnOptedInSource() {
+    fun legacyTrueFlagCannotDowngradeHttps() {
         MockWebServer().use { http ->
             MockWebServer().use { https ->
                 https.useHttps(serverTls.sslSocketFactory(), false)
@@ -63,12 +63,10 @@ class RedirectTest {
                     MockResponse().setResponseCode(301).setHeader("Location", http.url("/catalog"))
                 )
                 http.enqueue(MockResponse().setBody("allowed"))
-                client(true)
-                    .newCall(Request.Builder().url(https.url("/old")).build())
-                    .execute()
-                    .use {
-                        assertEquals("allowed", it.body?.string())
-                    }
+                assertTrue(runCatching {
+                    client(true).newCall(Request.Builder().url(https.url("/old")).build()).execute().close()
+                }.exceptionOrNull() is dev.lumenara.player.api.ProviderHttp.TlsDowngrade)
+                assertEquals(0, http.requestCount)
             }
         }
     }
@@ -86,14 +84,9 @@ class RedirectTest {
                         .setResponseCode(301)
                         .setHeader("Location", http.url("/private?token=fixture"))
                 )
-                client(false)
-                    .newCall(Request.Builder().url(https.url("/start")).build())
-                    .execute()
-                    .use {
-                        assertEquals(301, it.code)
-                        assertTrue(it.request.url.isHttps)
-                        assertEquals("/next", it.request.url.encodedPath)
-                    }
+                assertTrue(runCatching {
+                    client(false).newCall(Request.Builder().url(https.url("/start")).build()).execute().close()
+                }.exceptionOrNull() is dev.lumenara.player.api.ProviderHttp.TlsDowngrade)
                 assertEquals(2, https.requestCount)
                 assertEquals(0, http.requestCount)
             }

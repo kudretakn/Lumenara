@@ -152,9 +152,6 @@ internal class ArtworkInterceptor(private val disk: coil.disk.DiskCache,
     override suspend fun intercept(chain: Interceptor.Chain): ImageResult {
         val request = chain.request
         val address = request.data.toString()
-        val allowHttp = request.parameters.value<Boolean>(IMAGE_HTTP) == true
-        if (address.startsWith("http://", true) && !allowHttp)
-            return ErrorResult(null, request, IOException("Image HTTP blocked"))
         val key = request.diskCacheKey ?: address
         synchronized(failures) { failures[key] }?.let { return ErrorResult(null, request, it) }
         // Let Coil resolve its full memory key and size compatibility first. Memory hits

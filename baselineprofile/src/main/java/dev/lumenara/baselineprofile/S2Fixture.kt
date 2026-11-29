@@ -81,14 +81,11 @@ internal class S2Fixture : Closeable {
         requireJourney(device.hasObject(By.res("setup-screen")),
             "Fresh disposable AVD required; existing catalogs are rejected")
         activate(By.res("setup-add-m3u"), "M3U setup")
-        // Setup.kt focuses this button only after method changes and the form is laid out.
-        required(By.text("Yöntemi değiştir").focused(true), "M3U form transition")
+        // Setup.kt focuses the unified address field after the form is laid out.
+        required(By.res("setup-address").focused(true), "Source form transition")
         val form = By.res("source-setup")
         enterText(By.res("setup-name"), "S2 Profile fixture", "Fixture source name", form)
         enterText(By.res("setup-address"), server.url("/list").toString(), "Fixture playlist URL", form)
-        activate(By.res("setup-advanced"), "Advanced setup", form)
-        activate(By.res("setup-http-compat"), "HTTP compatibility", form)
-        required(By.text("HTTP uyumluluğu · Açık"), "HTTP compatibility enabled")
         activate(By.res("setup-submit"), "Import fixture source", form)
         required(By.res("hub"), "Imported Hub")
 

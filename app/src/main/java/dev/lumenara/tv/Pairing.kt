@@ -185,23 +185,21 @@ internal class PairSession(address: Inet4Address) : Closeable {
                                 val spec =
                                     SourceSpec(
                                         address,
-                                        fields["http"] == "on",
+                                        true,
                                         fields["user"].orEmpty(),
                                         fields["password"].orEmpty(),
                                     )
                                 if (
-                                    name.isEmpty() ||
-                                        !(address.startsWith("https://") ||
-                                            spec.allowHttp && address.startsWith("http://"))
+                                    runCatching { dev.lumenara.data.SourceAddress.parse(address) }.isFailure
                                 ) {
                                     reply(
                                         "400 Bad Request",
-                                        "Liste adını, adresi ve HTTP seçimini kontrol edin.",
+                                        "Sağlayıcı veya liste adresini kontrol edin.",
                                     )
                                 } else {
                                     reply(
                                         "200 OK",
-                                        "Kaynak TV’ye aktarıldı. Bağlantı sonucunu TV üzerinden kontrol edin.",
+                                        "Kaynak TV’ye aktarıldı. TV’de Bağlantıyı dene ve kaydet düğmesiyle tamamlayın.",
                                     )
                                     paired(Paired(name, spec))
                                     return true
@@ -229,9 +227,9 @@ internal class PairSession(address: Inet4Address) : Closeable {
         private const val FORM =
             """<!doctype html><html lang="tr"><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>Lumenara</title>
         <h1>Lumenara</h1><form method="post"><p><label>TV eşleştirme kodu <input name="code" required inputmode="numeric"></label></p>
-        <p><label>Liste adı <input name="name" required></label></p><p><label>M3U veya Xtream sunucu adresi <input type="url" name="address" required></label></p>
+        <p><label>Liste adı (isteğe bağlı) <input name="name"></label></p><p><label>M3U veya Xtream sunucu adresi <input type="text" inputmode="url" name="address" required></label></p>
         <p><label>Xtream kullanıcı adı <input name="user"></label></p><p><label>Xtream şifre <input type="password" name="password"></label></p>
-        <p><label><input type="checkbox" name="http"> Bu kaynak için HTTP erişimine izin ver</label></p><button>TV’ye aktar</button></form></html>"""
+        <button>TV’ye aktar</button></form></html>"""
 
         fun create(context: Context): PairSession {
             val cm = context.getSystemService(ConnectivityManager::class.java)
@@ -257,14 +255,16 @@ internal class PairSession(address: Inet4Address) : Closeable {
 }
 
 @Composable
-internal fun PairPanel(model: LibraryModel, finish: () -> Unit) {
+internal fun PairPanel(enabled: Boolean = true, onSource: (Paired) -> Unit) {
     val context = LocalContext.current
     var session by remember { mutableStateOf<PairSession?>(null) }
     var status by remember { mutableStateOf("Yerel oturum açılıyor…") }
     val owner = androidx.lifecycle.compose.LocalLifecycleOwner.current
     val lifecycle by owner.lifecycle.currentStateFlow.collectAsState(context = Dispatchers.Main.immediate)
-    LaunchedEffect(lifecycle) {
+    val deliver by rememberUpdatedState(onSource)
+    LaunchedEffect(lifecycle, enabled) {
         withContext(Dispatchers.Main.immediate) ui@{
+            if (!enabled) { status = "Kaynak kaydediliyor…"; return@ui }
             if (!lifecycle.isAtLeast(androidx.lifecycle.Lifecycle.State.RESUMED)) return@ui
             var opened: PairSession? = null
             try {
@@ -273,11 +273,8 @@ internal fun PairPanel(model: LibraryModel, finish: () -> Unit) {
                 session = active
                 val paired = withContext(Dispatchers.IO) { active.receive() }
                 if (paired != null) {
-                    model.job("Telefon kaynağı eklendi.") {
-                        model.repo.add(paired.name, paired.spec)
-                        finish()
-                    }
-                    status = "Kaynak sınanıyor…"
+                    deliver(paired)
+                    status = "Adres TV’ye aktarıldı. Bağlantıyı dene ve kaydet düğmesiyle tamamlayın."
                 } else status = "Oturum kapandı. Yeni bir kod için yeniden açın."
             } catch (e: CancellationException) {
                 throw e
@@ -291,7 +288,7 @@ internal fun PairPanel(model: LibraryModel, finish: () -> Unit) {
             }
         }
     }
-    DisposableEffect(lifecycle) { onDispose { session?.close() } }
+    DisposableEffect(lifecycle, enabled) { onDispose { session?.close() } }
     val active = session
     if (active == null) Text(status, color = LumenColors.accent)
     else PairSessionInfo(active)

@@ -22,19 +22,28 @@ internal fun wp16Failure(error: Exception, stage: Wp16Stage): Exception {
     if (error is SourceFailure) {
         val diagnostic = wp16Diagnostic(error, stage)
         val safe = if (error.cause != null || error.suppressed.isNotEmpty()) SourceFailure(error.message.orEmpty()) else error
-        return safe.also { it.diagnostic = diagnostic }
+        return safe.also { it.diagnostic = diagnostic; it.category = error.category; it.httpStatus = error.httpStatus }
     }
     if (error is Wp16TransportFailure) return Wp16TransportFailure(error.diagnostic)
     if (error is BackupRecoveryException) return BackupRecoveryException(
         SourceFailure(wp16Diagnostic(error, stage))
     )
-    if (error is InterruptedIOException) return SourceFailure(
-        "Sunucu isteği zaman aşımına uğradı. Yeniden deneyin veya başka bir sunucu adresi kullanın."
-    ).also { it.diagnostic = wp16Diagnostic(error, Wp16Stage.TRANSPORT) }
-    // Do not retain a cause/suppressed exception: its message may contain provider credentials.
-    val diagnostic = wp16Diagnostic(error, stage)
-    if (stage == Wp16Stage.TRANSPORT && error is IOException) return Wp16TransportFailure(diagnostic)
-    return SourceFailure(diagnostic).also { it.diagnostic = diagnostic }
+    val category = if (stage == Wp16Stage.CATALOG_PARSE) SourceError.EMPTY else when (error) {
+        is java.net.UnknownHostException -> SourceError.ADDRESS
+        is java.net.NoRouteToHostException -> SourceError.OFFLINE
+        is java.net.ConnectException -> SourceError.UNAVAILABLE
+        is javax.net.ssl.SSLException, is dev.lumenara.player.api.ProviderHttp.TlsDowngrade -> SourceError.TLS
+        is InterruptedIOException -> SourceError.TIMEOUT
+        is IllegalArgumentException -> if (stage in listOf(Wp16Stage.SPOOL_READ, Wp16Stage.SPOOL_WRITE)) SourceError.STORAGE else SourceError.ADDRESS
+        else -> when (stage) {
+            Wp16Stage.CATALOG_PARSE -> SourceError.EMPTY
+            Wp16Stage.SPOOL_READ, Wp16Stage.SPOOL_WRITE, Wp16Stage.IMPORT -> SourceError.STORAGE
+            Wp16Stage.RESOLVE -> SourceError.ADDRESS
+            Wp16Stage.TRANSPORT -> SourceError.UNAVAILABLE
+            else -> SourceError.FAILED
+        }
+    }
+    return sourceFailure(category)
 }
 
 internal inline fun <T> wp16Operation(stage: Wp16Stage, block: () -> T): T = try {

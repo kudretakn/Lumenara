@@ -6,10 +6,17 @@ import androidx.media3.common.AudioAttributes
 import androidx.media3.common.PlaybackException
 import androidx.media3.common.util.UnstableApi
 import androidx.media3.datasource.DefaultDataSource
-import androidx.media3.datasource.DefaultHttpDataSource
+import androidx.media3.datasource.okhttp.OkHttpDataSource
+import dev.lumenara.player.api.ProviderHttp
 import androidx.media3.datasource.DataSource
 import androidx.media3.exoplayer.ExoPlayer
 import androidx.media3.exoplayer.source.DefaultMediaSourceFactory
+
+private val providerMediaClient by lazy {
+    ProviderHttp.configure(okhttp3.OkHttpClient.Builder())
+        .connectTimeout(8, java.util.concurrent.TimeUnit.SECONDS)
+        .readTimeout(15, java.util.concurrent.TimeUnit.SECONDS).build()
+}
 
 @OptIn(UnstableApi::class)
 fun createPlayer(
@@ -33,10 +40,8 @@ fun createPlayer(
     val requests =
         androidx.media3.datasource.ResolvingDataSource.Factory(
             DataSource.Factory {
-                DefaultDataSource.Factory(context, DefaultHttpDataSource.Factory()
-                    .setConnectTimeoutMs(8_000)
-                    .setReadTimeoutMs(15_000)
-                    .setAllowCrossProtocolRedirects(httpAllowed()))
+                DefaultDataSource.Factory(context, OkHttpDataSource.Factory(providerMediaClient)
+                    .setUserAgent(ProviderHttp.USER_AGENT))
                     .createDataSource()
             }
         ) { spec ->
@@ -46,7 +51,6 @@ fun createPlayer(
             ) {
                 throw java.io.IOException("Yayın konumu desteklenmiyor.")
             }
-            if (spec.uri.scheme == "http" && !httpAllowed()) throw java.io.IOException("HTTP kapalı.")
             spec
         }
     val defaultRenderers = androidx.media3.exoplayer.DefaultRenderersFactory(context)

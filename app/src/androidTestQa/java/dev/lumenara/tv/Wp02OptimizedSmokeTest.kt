@@ -97,8 +97,6 @@ class Wp02OptimizedSmokeTest {
             activate("add M3U") { nodeWithTag("setup-add-m3u") }
             setText("setup-name", name)
             setText("setup-address", server.url("/list?wp02-token=fixture").toString())
-            activate("advanced setup") { nodeWithTag("setup-advanced") }
-            activate("HTTP compatibility") { nodeWithTag("setup-http-compat") }
             activate("submit source") { nodeWithTag("setup-submit") }
             await("populated Hub") { nodeWithTag("hub") != null }
 

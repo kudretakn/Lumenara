@@ -91,25 +91,25 @@ class Wp16TransportTest {
             file.writeBytes(file.readBytes().dropLast(20).toByteArray())
             val error = runCatching { body.read { input, _ -> input.read(); "accepted prefix" } }.exceptionOrNull()
             assertTrue(error is SourceFailure)
-            assertEquals("SPOOL_READ", error!!.message!!.split('|')[1])
+            assertEquals(SourceError.STORAGE, (error as SourceFailure).category)
         }
     }
 
     @Test fun invalidUrlsParserFailuresAndImportFailuresHaveOnlySafeDiagnosticFields() = runBlocking {
         val invalid = runCatching { Transport.download("invalid:$secret", true, cache.root) }.exceptionOrNull()
-        assertEquals("DATA_FAILED|TRANSPORT|IllegalArgumentException", invalid!!.message)
+        assertEquals(SourceError.ADDRESS.text, invalid!!.message)
         MockWebServer().use { server ->
             server.enqueue(MockResponse().setBody("body"))
             val error = runCatching {
                 Transport.read(server.url("/$secret").toString(), true) { _, _ -> throw IOException(secret) }
             }.exceptionOrNull()
-            assertEquals("DATA_FAILED|TRANSPORT|IOException", error!!.message)
+            assertEquals(SourceError.UNAVAILABLE.text, error!!.message)
             assertNull(error.cause)
         }
         val error = runCatching {
             SourceImports(Mutex()).run<Unit> { throw IllegalStateException("https://private.invalid/$secret") }
         }.exceptionOrNull()
-        assertEquals("DATA_FAILED|IMPORT|IllegalStateException", error!!.message)
+        assertEquals(SourceError.STORAGE.text, error!!.message)
         assertNull(error.cause)
         assertTrue(error.suppressed.isEmpty())
     }

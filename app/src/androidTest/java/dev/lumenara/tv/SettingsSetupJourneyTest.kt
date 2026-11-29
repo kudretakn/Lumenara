@@ -93,24 +93,120 @@ class SettingsSetupJourneyTest {
         }
     }
 
-    @Test fun welcomeFormAdvancedAndBack() {
+    @Test fun welcomeUnifiedFormAndBack() {
         awaitTag("hub")
         screen.openHubCard("Ayarlar")
         screen.openSettingsGroup("Kaynaklar")
         select(hasText("IPTV Kaynakları"))
         awaitTag("setup-screen")
         screen.onNodeWithText("Hoş geldiniz").assertIsDisplayed()
-        screen.onNodeWithText("Liste adresi gir").performSemanticsAction(SemanticsActions.RequestFocus)
+        screen.onNodeWithText("Kaynak ekle").performSemanticsAction(SemanticsActions.RequestFocus)
         capture("setup")
-        select(hasText("Liste adresi gir"))
-        screen.onNodeWithTag("source-setup").performScrollToNode(hasTestTag("setup-advanced"))
-        screen.onNodeWithText("HTTP uyumluluğu · Kapalı").assertDoesNotExist()
-        select(hasTestTag("setup-advanced"))
-        screen.onNodeWithTag("source-setup").performScrollToNode(hasText("HTTP uyumluluğu · Kapalı"))
-        screen.onNodeWithText("HTTP uyumluluğu · Kapalı").assertIsDisplayed()
+        select(hasText("Kaynak ekle"))
+        screen.onNodeWithTag("setup-address").assertIsFocused()
+        screen.onNodeWithTag("setup-http-compat").assertDoesNotExist()
+        screen.onNodeWithTag("setup-advanced").assertDoesNotExist()
+        screen.onNodeWithTag("setup-name").assertExists()
+        screen.onNodeWithText("Yöntemi değiştir").assertDoesNotExist()
         screen.back()
         screen.onNodeWithText("Hoş geldiniz").assertIsDisplayed()
         screen.back()
         awaitTag("settings-list")
     }
+    @Test fun addressKeyboardCompletionFocusesValidPrimaryActionWithoutAName() {
+        awaitTag("hub")
+        screen.openHubCard("Ayarlar")
+        screen.openSettingsGroup("Kaynaklar")
+        select(hasText("IPTV Kaynakları"))
+        select(hasTestTag("setup-add-m3u"))
+        screen.onNodeWithTag("setup-address").performTextInput("http://provider.example/list.m3u")
+        screen.onNodeWithTag("setup-address").performImeAction()
+        screen.waitUntil(5_000) {
+            screen.onAllNodes(hasTestTag("setup-submit") and isFocused()).fetchSemanticsNodes().isNotEmpty()
+        }
+        screen.onNodeWithTag("setup-submit").assertIsEnabled().assertIsFocused()
+        screen.onNodeWithTag("setup-http-compat").assertDoesNotExist()
+    }
+
+    @Test fun providerRejectionOffersRetryEditAndCancellationWithoutAddingASource() {
+        awaitTag("hub")
+        val repo = Repository.get(InstrumentationRegistry.getInstrumentation().targetContext)
+        val before = runBlocking { repo.sourceSnapshot().map { it.id }.toSet() }
+        MockWebServer().use { server ->
+            repeat(2) { server.enqueue(MockResponse().setResponseCode(403)) }
+            server.enqueue(MockResponse().setSocketPolicy(okhttp3.mockwebserver.SocketPolicy.NO_RESPONSE))
+            repeat(2) { server.enqueue(MockResponse().setResponseCode(403)) }
+            screen.openHubCard("Ayarlar")
+            screen.openSettingsGroup("Kaynaklar")
+            select(hasText("IPTV Kaynakları"))
+            select(hasTestTag("setup-add-m3u"))
+            val address = server.url("/list.m3u").toString()
+            screen.onNodeWithTag("setup-address").performTextInput(address)
+            screen.onNodeWithTag("setup-address").performImeAction()
+            select(hasTestTag("setup-submit"))
+            awaitTag("setup-retry")
+            screen.onNodeWithTag("setup-notice").assertTextContains("(403)", substring = true)
+            screen.onNodeWithTag("setup-edit").assertIsDisplayed()
+            select(hasTestTag("setup-retry"))
+            awaitTag("setup-cancel")
+            screen.waitUntil(5_000) { server.requestCount >= 3 }
+            select(hasTestTag("setup-cancel"))
+            screen.waitUntil(5_000) {
+                screen.onAllNodesWithText("İşlem iptal edildi.").fetchSemanticsNodes().isNotEmpty()
+            }
+            assertTrue(runBlocking { repo.sourceSnapshot().map { it.id }.toSet() } == before)
+            screen.onNodeWithTag("source-setup").performScrollToNode(hasTestTag("setup-submit"))
+            select(hasTestTag("setup-submit"))
+            awaitTag("setup-edit")
+            select(hasTestTag("setup-edit"))
+            screen.onNodeWithTag("setup-address").assertIsFocused().assertTextEquals(address)
+        }
+    }
+
+    @Test fun xtreamAccountRequiresConfirmationAndAppearsInSourceDetails() {
+        awaitTag("hub")
+        val repo = Repository.get(InstrumentationRegistry.getInstrumentation().targetContext)
+        val name = "Account confirmation ${java.util.UUID.randomUUID()}"
+        val before = runBlocking { repo.sourceSnapshot().map { it.id }.toSet() }
+        MockWebServer().use { server ->
+            server.dispatcher = object : okhttp3.mockwebserver.Dispatcher() {
+                override fun dispatch(request: okhttp3.mockwebserver.RecordedRequest): MockResponse {
+                    check(request.requestUrl!!.encodedPath == "/player_api.php")
+                    val body = when (request.requestUrl!!.queryParameter("action")) {
+                        null -> """{"user_info":{"auth":1,"status":"Active","exp_date":4102444800,"active_cons":"1","max_connections":"1"}}"""
+                        "get_live_streams" -> """[{"stream_id":1,"name":"Bir"}]"""
+                        else -> "[]"
+                    }
+                    return MockResponse().setBody(body)
+                }
+            }
+            try {
+                screen.openHubCard("Ayarlar")
+                screen.openSettingsGroup("Kaynaklar")
+                select(hasText("IPTV Kaynakları"))
+                select(hasTestTag("setup-add-m3u"))
+                screen.onNodeWithTag("setup-address").performTextInput(server.url("/get.php?username=u&password=p").toString())
+                screen.onNodeWithTag("setup-name").performTextInput(name)
+                screen.onNodeWithTag("setup-address").performImeAction()
+                select(hasTestTag("setup-submit"))
+                screen.waitUntil(10_000) {
+                    screen.onAllNodesWithText("Onayla ve kaydet").fetchSemanticsNodes().isNotEmpty()
+                }
+                screen.onNodeWithTag("setup-account").assertTextContains("Hesap: Aktif", substring = true)
+                    .assertTextContains("Bağlantı: 1/1", substring = true)
+                assertTrue(server.requestCount == 1)
+                assertTrue(runBlocking { repo.sourceSnapshot().map { it.id }.toSet() } == before)
+                select(hasTestTag("setup-submit"))
+                awaitTag("hub")
+                val added = runBlocking { repo.sourceSnapshot().single { it.name == name } }
+                screen.openHubCard("Ayarlar")
+                screen.openSettingsGroup("Kaynaklar")
+                select(hasText("IPTV Kaynakları"))
+                screen.onNodeWithTag("source-setup").performScrollToNode(hasTestTag("source-account-${added.id}"))
+                screen.onNodeWithTag("source-account-${added.id}").assertTextContains("Hesap: Aktif", substring = true)
+                    .assertTextContains("Bağlantı: 1/1", substring = true)
+            } finally { runBlocking { repo.sourceSnapshot().filter { it.name == name }.forEach { repo.remove(it.id) } } }
+        }
+    }
+
 }
