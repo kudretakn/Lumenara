@@ -7,6 +7,7 @@ import re
 import subprocess
 import time
 from wp05_report import apk_identity, process_stat, report
+from S1CaptureSupport import atrace_capture, capture_dexopt
 
 
 def capture(args):
@@ -63,49 +64,60 @@ def capture(args):
         shell('input', 'keyevent', 'KEYCODE_HOME')
     shell('dumpsys', 'gfxinfo', args.package, 'reset', required=False)
     ticks_text = shell('getconf', 'CLK_TCK', required=False)
-    ticks = int(ticks_text) if ticks_text.isdigit() else args.clock_ticks
+    ticks = int(ticks_text) if ticks_text.isdigit() and int(ticks_text) > 0 else args.clock_ticks
     cpu = {'status': 'unmeasured', 'reason': 'process counters unavailable'}
+    metadata['dexopt'] = (capture_dexopt(prefix, output, args.package)
+                          if getattr(args, 'dexopt', False) else
+                          {'status': 'unmeasured', 'reason': 'not_requested'})
     # Launch without -W so host polling need not wait behind the first heavy draw.
-    shell('am', 'start', '-n', args.package + '/dev.lumenara.tv.MainActivity')
-    started = time.monotonic()
-    pid = None
-    samples = []
-    gfx_snapshots = []
-    next_gfx_sample = started
-    while time.monotonic() - started < args.seconds:
-        pid_text = shell('pidof', args.package, required=False)
-        if pid_text:
-            candidate = pid_text.split()[0]
-            if pid is not None and pid != candidate:
-                raise RuntimeError('Process changed during capture')
-            pid = candidate
-            if time.monotonic() >= next_gfx_sample:
-                # Android keeps a bounded frame ring. Save early frames before they are evicted.
-                gfx_snapshots.append(shell('dumpsys', 'gfxinfo', args.package, 'framestats'))
-                next_gfx_sample = time.monotonic() + .5
-            # The device uptime brackets the counter read; record uncertainty rather than host RTT.
-            raw = shell('sh', '-c', f"'cat /proc/uptime; cat /proc/{pid}/stat; cat /proc/uptime'", required=False)
-            lines = raw.splitlines()
-            if ticks and len(lines) == 3 and ')' in lines[1]:
-                stat = process_stat(lines[1], ticks)
-                stat.update(read_start_uptime_s=float(lines[0].split()[0]),
-                            read_end_uptime_s=float(lines[2].split()[0]))
-                samples.append(stat)
-                age = stat['read_end_uptime_s'] - stat['birth_uptime_s']
-                if args.mode == 'cold' and age >= 15:
-                    cpu = {'status': 'measured_observed_window', 'origin': 'process_birth',
-                           'cpu_s': stat['cpu_s'], 'window_start_s': 0,
-                           'window_end_min_s': max(0, stat['read_start_uptime_s'] - stat['birth_uptime_s'] - 1 / ticks),
-                           'window_end_max_s': age + .01, 'ticks_per_second': ticks,
-                           'cpu_tick_s': 1 / ticks, 'birth_tick_s': 1 / ticks,
-                           'uptime_quantization_s': .01}
-                    break
-        elif pid is not None:
-            raise RuntimeError('Process disappeared during capture')
-        time.sleep(.05)
-    remaining = args.seconds - (time.monotonic() - started)
-    if remaining > 0:
-        time.sleep(remaining)
+    with atrace_capture(prefix, output, metadata, getattr(args, 'atrace', False)):
+        shell('am', 'start', '-n', args.package + '/dev.lumenara.tv.MainActivity')
+        started = time.monotonic()
+        pid = None
+        samples = []
+        gfx_snapshots = []
+        next_gfx_sample = started
+        while time.monotonic() - started < args.seconds:
+            pid_text = shell('pidof', args.package, required=False)
+            if pid_text:
+                candidate = pid_text.split()[0]
+                if pid is not None and pid != candidate:
+                    raise RuntimeError('Process changed during capture')
+                pid = candidate
+                if time.monotonic() >= next_gfx_sample:
+                    # Android keeps a bounded frame ring. Save early frames before they are evicted.
+                    gfx_snapshots.append(shell('dumpsys', 'gfxinfo', args.package, 'framestats'))
+                    next_gfx_sample = time.monotonic() + .5
+                # The device uptime brackets the counter read; record uncertainty rather than host RTT.
+                raw = shell('sh', '-c', f"'cat /proc/uptime; cat /proc/{pid}/stat; cat /proc/uptime'", required=False)
+                lines = raw.splitlines()
+                if ticks and len(lines) == 3 and ')' in lines[1]:
+                    try:
+                        stat = process_stat(lines[1], ticks)
+                        read_start = float(lines[0].split()[0])
+                        read_end = float(lines[2].split()[0])
+                        if not (0 <= stat['birth_uptime_s'] <= read_start <= read_end) or stat['cpu_s'] < 0:
+                            raise ValueError('Invalid process counters')
+                    except (ValueError, IndexError):
+                        time.sleep(.05)
+                        continue
+                    stat.update(read_start_uptime_s=read_start, read_end_uptime_s=read_end)
+                    samples.append(stat)
+                    age = stat['read_end_uptime_s'] - stat['birth_uptime_s']
+                    if args.mode == 'cold' and age >= 15:
+                        cpu = {'status': 'measured_observed_window', 'origin': 'process_birth',
+                               'cpu_s': stat['cpu_s'], 'window_start_s': 0,
+                               'window_end_min_s': max(0, stat['read_start_uptime_s'] - stat['birth_uptime_s'] - 1 / ticks),
+                               'window_end_max_s': age + .01, 'ticks_per_second': ticks,
+                               'cpu_tick_s': 1 / ticks, 'birth_tick_s': 1 / ticks,
+                               'uptime_quantization_s': .01}
+                        break
+            elif pid is not None:
+                raise RuntimeError('Process disappeared during capture')
+            time.sleep(.05)
+        remaining = args.seconds - (time.monotonic() - started)
+        if remaining > 0:
+            time.sleep(remaining)
     if args.mode == 'warm' and len(samples) >= 2:
         first, last = samples[0], samples[-1]
         cpu = {'status': 'measured_observed_window', 'origin': 'warm_samples',
@@ -156,6 +168,10 @@ def main():
     parser.add_argument('--catalog-items', required=True, type=int)
     parser.add_argument('--conditions', required=True, help='No secrets: network, cache, display mode, filters')
     parser.add_argument('--clock-ticks', type=int, help='Verified CLK_TCK only, if device getconf is unavailable')
+    parser.add_argument('--atrace', action='store_true',
+                        help='Owner opt-in: Android 9 async gfx/view/am/dalvik/sched/freq/idle trace; may be denied')
+    parser.add_argument('--dexopt', action='store_true',
+                        help='Owner opt-in: read dexopt state filtered to dev.lumenara.tv; never compile/reset')
     parser.add_argument('--seconds', type=float, default=18)
     args = parser.parse_args()
     if args.seconds < 16 or (args.clock_ticks is not None and args.clock_ticks <= 0):

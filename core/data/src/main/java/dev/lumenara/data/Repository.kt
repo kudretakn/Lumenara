@@ -62,7 +62,7 @@ class Repository private constructor(private val context: Context, private val d
     // Called on IO by the process coordinator, before publishing this instance.
     private suspend fun recoverBeforePublication() {
         try {
-            EncryptedSpool.cleanup(context.cacheDir)
+            StartupPerf.measureSync("startup_spool_cleanup") { EncryptedSpool.cleanup(context.cacheDir) }
             StartupPerf.measure("startup_room_open") { db.openHelper.writableDatabase }
             StartupPerf.measure("startup_room_recovery") { restoreTransaction.recover() }
         } catch (error: Throwable) {
@@ -124,7 +124,7 @@ class Repository private constructor(private val context: Context, private val d
 
     fun liveChannelNumbers(source: String, ids: List<String>): Flow<Map<String, Int>> = reader.liveChannelNumbers(source, ids)
 
-    fun hubTotals(source: String): Flow<List<HubTotal>> = reader.hubTotals(source)
+    fun hubTotals(source: String): Flow<List<HubTotal>> = reader.hubTotals(source).traceFirstResult("startup_hub_counts_result")
 
     fun liveCount(source: String, category: String = "", query: String = "", shelf: String = "") = reader.liveCount(source, category, query, shelf)
 
@@ -134,9 +134,9 @@ class Repository private constructor(private val context: Context, private val d
 
     suspend fun episodeSnapshot(id: String) = reader.episodeSnapshot(id)
 
-    fun continueWatching(source: String) = reader.continueWatching(source)
+    fun continueWatching(source: String) = reader.continueWatching(source).traceFirstResult("startup_hub_resume_result")
 
-    fun recentLive(source: String) = reader.recentLive(source)
+    fun recentLive(source: String) = reader.recentLive(source).traceFirstResult("startup_hub_recent_result")
 
     fun cardProgrammes(source: String, itemId: String): Flow<List<Slot>> = reader.cardProgrammes(source, itemId)
 
@@ -306,7 +306,9 @@ class Repository private constructor(private val context: Context, private val d
 
     // Queue the launch read with catalog commits, before a later import can
     // overtake the first composition. Downloads do not hold up this snapshot.
-    suspend fun sourceSnapshot(): List<Source> = db.withTransaction { library.snapshot() }
+    suspend fun sourceSnapshot(): List<Source> = StartupPerf.measure("startup_source_snapshot") {
+        db.withTransaction { library.snapshot() }
+    }
 
     private val userState: UserStateCarry by lazy { UserStateCarry(context, db, vault, preferences, restoreTransaction) }
     private val guideImporter: GuideImporter by lazy { GuideImporter(context, db, vault, preferences, lock, imports, spool) }
@@ -348,7 +350,10 @@ class Repository private constructor(private val context: Context, private val d
 
         private fun startup(context: Context, database: () -> LibraryDb): StartupCoordinator = coordinator ?: synchronized(this) {
             coordinator ?: StartupCoordinator {
-                Repository(context.applicationContext, database()).also {
+                val db = StartupPerf.measureSync("startup_room_build") { database() }
+                StartupPerf.measureSync("startup_repository_construct") {
+                    Repository(context.applicationContext, db)
+                }.also {
                     it.recoverBeforePublication()
                     instance = it
                 }

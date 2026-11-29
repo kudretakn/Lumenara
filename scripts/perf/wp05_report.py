@@ -7,6 +7,7 @@ import math
 from pathlib import Path
 import re
 import statistics
+from S1Report import startup_diagnostics
 
 
 def apk_identity(path):
@@ -32,6 +33,8 @@ def frame_summary(text):
     first = []
     header = None
     seen = set()
+    slowest = None
+    first_slowest = None
     for line in text.splitlines():
         cells = line.strip().rstrip(',').split(',')
         if 'IntendedVsync' in cells and 'FrameCompleted' in cells:
@@ -50,8 +53,12 @@ def frame_summary(text):
                     continue
                 seen.add(identity)
                 durations.append(delta / 1_000_000)
+                if slowest is None or delta > slowest['FrameCompleted'] - slowest['IntendedVsync']:
+                    slowest = values
                 if values['Flags'] & 1:
                     first.append(delta / 1_000_000)
+                    if first_slowest is None or delta > first_slowest['FrameCompleted'] - first_slowest['IntendedVsync']:
+                        first_slowest = values
             except (ValueError, KeyError, IndexError):
                 continue
     if not durations:
@@ -61,7 +68,8 @@ def frame_summary(text):
             'p95_ms': ordered[math.ceil(.95 * len(ordered)) - 1], 'max_ms': max(ordered),
             'over_32ms': sum(x > 32 for x in ordered), 'over_50ms': sum(x > 50 for x in ordered),
             'first_draw_status': 'measured' if first else 'unmeasured',
-            'first_draw_count': len(first), 'first_draw_max_ms': max(first, default=None)}
+            'first_draw_count': len(first), 'first_draw_max_ms': max(first, default=None),
+            'slowest_frame': slowest, 'slowest_first_draw_frame': first_slowest}
 
 
 def perf_events(text):
@@ -120,7 +128,9 @@ def cpu15_from_sched(observation):
 def report(directory, presentation=None, sched=None):
     directory = Path(directory)
     result = json.loads((directory / 'capture.json').read_text())
-    events = perf_events((directory / 'perf.log').read_text())
+    logs = (directory / 'perf.log').read_text()
+    events = perf_events(logs)
+    result['startup_diagnostics'] = startup_diagnostics(logs, events)
     result.update(events=events, frames=frame_summary((directory / 'gfxinfo.txt').read_text()),
                   marker_check=presentation_check(events, presentation))
     result['hub_target'] = ('pass' if presentation['full_process_ms'] < 1500 else 'fail') if presentation else 'unmeasured'

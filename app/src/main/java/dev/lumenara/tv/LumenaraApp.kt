@@ -32,7 +32,7 @@ class LumenaraApp : Application(), ImageLoaderFactory, androidx.work.Configurati
             Perf.mark("startup_image_loader")
             // Called after the populated draw. Visible artwork must not wait for idle
             // maintenance or its serial lane; initialize disk cache/OkHttp off Main.
-            imageLoader
+            Perf.s1Measure("startup_image_loader") { imageLoader }
             Perf.since("startup_image_loader", "startup_image_loader_ready")
             artworkReady.value = true
         }
@@ -68,7 +68,10 @@ class LumenaraApp : Application(), ImageLoaderFactory, androidx.work.Configurati
         androidx.media3.common.util.Log.setLogLevel(androidx.media3.common.util.Log.LOG_LEVEL_OFF)
         Perf.since("startup_application", "startup_application_ready")
         startupScope.launch {
-            delay(15_000)
+            delay((15_000 - (android.os.SystemClock.uptimeMillis() - android.os.Process.getStartUptimeMillis())).coerceAtLeast(0))
+            S1StartupCpu.sample(S1CpuPhase.OBSERVED_15S)
+            S1StartupArtwork.finish()
+            delay((15_000 - (android.os.SystemClock.elapsedRealtime() - wallAtStart)).coerceAtLeast(0))
             android.util.Log.i("LumenaraPerf", "startup_cpu_diagnostic " +
                 "cpu_ms=${android.os.Process.getElapsedCpuTime() - cpuAtStart} " +
                 "window_ms=${android.os.SystemClock.elapsedRealtime() - wallAtStart} " +
@@ -100,6 +103,7 @@ class LumenaraApp : Application(), ImageLoaderFactory, androidx.work.Configurati
             .okHttpClient(Transport.imageClient())
             .diskCache(disk)
             .memoryCache(memory)
+            .eventListenerFactory(S1StartupArtwork)
             .respectCacheHeaders(false)
             .allowRgb565(true)
             .crossfade(false)
