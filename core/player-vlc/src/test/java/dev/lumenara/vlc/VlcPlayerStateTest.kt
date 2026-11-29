@@ -32,19 +32,19 @@ class VlcPlayerStateTest {
                 assertNotSame("Native stop must not run on Main", main, Thread.currentThread())
                 calls.add("stop")
                 nativeStop()
+                calls.add("media-clear")
                 calls.add("close")
             }, { calls.add("release") })
             state.finishStop(result?.isSuccess == true)
         }
     }
 
-    @Test fun detachStopNewInputReattachesSamePlayerBeforeNativePlay() = runBlocking {
+    @Test fun stopBeforeDetachNewInputReusesPlayerAndSurface() = runBlocking {
         val adapter = Adapter()
         val p = adapter.open()
         adapter.bind(p)
         adapter.ready(p)
         adapter.state.play()
-        adapter.state.firstFrame(p)
         adapter.stop()
         assertEquals("Healthy live zaps retain the output generation", 0, adapter.state.outputGeneration)
         assertFalse(adapter.state.retired)
@@ -53,7 +53,7 @@ class VlcPlayerStateTest {
         adapter.state.play()
         assertEquals("WAITING surfaces must not start native play", 1, adapter.calls.count { it == "play" })
         adapter.ready(p)
-        assertEquals(listOf("create", "attach", "play", "detach", "stop", "close", "attach", "play"), adapter.calls)
+        assertEquals(listOf("create", "attach", "play", "stop", "media-clear", "close", "detach", "attach", "play"), adapter.calls)
     }
 
     @Test fun newPlayerAndFocusRetryWaitForTheirOwnOutput() {
@@ -114,7 +114,7 @@ class VlcPlayerStateTest {
         assertFalse(adapter.calls.contains("play"))
     }
 
-    @Test fun stopBeforeAnyDisplayedFrameRequiresFreshOutputEvenWhenNativeStopReturns() = runBlocking {
+    @Test fun stopBeforeAnyDisplayedFrameStillReusesOutputAfterNativeStopReturns() = runBlocking {
         val adapter = Adapter()
         val p = adapter.open()
         adapter.bind(p)
@@ -123,18 +123,21 @@ class VlcPlayerStateTest {
         adapter.stop()
         assertFalse("A completed stop can retain the player", adapter.state.retired)
         assertSame(p, adapter.open())
-        assertEquals(1, adapter.state.outputGeneration)
-        assertThrows(IllegalStateException::class.java) { adapter.bind(p) }
+        assertEquals(0, adapter.state.outputGeneration)
+        adapter.bind(p) // Successful stop disconnected the producer even with no frames.
+        adapter.state.play()
+        adapter.ready(p)
+        adapter.stop()
         val freshOutput = Any()
         adapter.bind(p, freshOutput)
         adapter.state.play()
         adapter.ready(p) // A late callback has the same player but the old layout.
-        assertEquals(1, adapter.calls.count { it == "play" })
-        adapter.ready(p, freshOutput)
         assertEquals(2, adapter.calls.count { it == "play" })
+        adapter.ready(p, freshOutput)
+        assertEquals(3, adapter.calls.count { it == "play" })
         adapter.state.surfacesDestroyed(p, adapter.output)
         adapter.state.play()
-        assertEquals("Old surface destruction cannot unready the replacement", 3,
+        assertEquals("Old surface destruction cannot unready the replacement", 4,
             adapter.calls.count { it == "play" })
     }
 
@@ -144,27 +147,13 @@ class VlcPlayerStateTest {
         adapter.bind(p)
         adapter.ready(p)
         adapter.state.play()
-        adapter.state.firstFrame(p)
         adapter.state.suspendOutput(adapter.output)
         adapter.state.play()
         adapter.ready(p)
-        assertEquals(listOf("create", "attach", "play", "detach"), adapter.calls)
+        assertEquals(listOf("create", "attach", "play"), adapter.calls)
         adapter.stop()
-        assertEquals(1, adapter.state.outputGeneration)
-        assertThrows(IllegalStateException::class.java) { adapter.bind(p) }
-    }
-
-    @Test fun failedOutputAfterAFrameIsAlsoReplaced(): Unit = runBlocking {
-        val adapter = Adapter()
-        val p = adapter.open()
+        assertEquals(0, adapter.state.outputGeneration)
         adapter.bind(p)
-        adapter.ready(p)
-        adapter.state.play()
-        adapter.state.firstFrame(p)
-        adapter.state.invalidateOutput()
-        adapter.stop()
-        assertEquals(1, adapter.state.outputGeneration)
-        assertThrows(IllegalStateException::class.java) { adapter.bind(p) }
     }
 
     @Test fun queuedRetryCannotBindAnyOutputUntilNativeStopAndFdCloseComplete() = runBlocking {
@@ -189,10 +178,14 @@ class VlcPlayerStateTest {
             adapter.ready(p)
             assertEquals(1, adapter.calls.count { it == "play" })
             assertFalse(adapter.calls.contains("close"))
+            assertTrue("Native producer retains its attached window during stop", p.attached)
+            assertFalse("Never detach before native stop returns", adapter.calls.contains("detach"))
+            adapter.state.suspendOutput(adapter.output)
+            assertTrue("Disposal must not detach during native stop", p.attached)
             returnFromNative.countDown()
             stop.join()
-            assertEquals(1, adapter.state.outputGeneration)
-            assertEquals(listOf("create", "attach", "play", "detach", "stop", "close"), adapter.calls)
+            assertEquals(0, adapter.state.outputGeneration)
+            assertEquals(listOf("create", "attach", "play", "stop", "media-clear", "close", "detach"), adapter.calls)
         } finally { returnFromNative.countDown() }
     }
 
@@ -215,6 +208,9 @@ class VlcPlayerStateTest {
                     stopping.complete(Unit)
                     adapter.stop(50) { nativeReturn.await(); workerReturned.countDown() }
                     assertTrue(adapter.state.retired)
+                    assertEquals(1, adapter.state.outputGeneration)
+                    assertTrue("Watchdog cannot disconnect the old producer", abandoned.attached)
+                    assertFalse("Retirement must not enter JNI on Main", adapter.calls.contains("detach"))
                     assertFalse("Timed-out worker still owns the fd", adapter.calls.contains("close"))
                 }
             }

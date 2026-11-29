@@ -17,9 +17,7 @@ internal class VlcPlayerState<P : Any, O : Any>(
     var outputGeneration = 0
         private set
     private var output: O? = null
-    private var detachedOutput: O? = null
     private var discardedOutput: O? = null
-    private var displayedFrame = false
     private var outputLost = false
     private var ready = false
     private var wantsPlay = false
@@ -36,7 +34,6 @@ internal class VlcPlayerState<P : Any, O : Any>(
         check(target !== discardedOutput) { "VLC output was discarded; bind a fresh layout" }
         if (output !== target) {
             ready = false
-            displayedFrame = false
             outputLost = false
             if (areViewsAttached(p)) detachViews(p)
         }
@@ -79,21 +76,13 @@ internal class VlcPlayerState<P : Any, O : Any>(
         if (p === player && output === target) ready = false
     }
 
-    fun firstFrame(p: P) {
-        checkMain()
-        if (p === player && !stopping && !outputLost && output != null) displayedFrame = true
-    }
-
-    fun invalidateOutput() { checkMain(); outputLost = true }
-
-    /** View disposal can precede coroutine cleanup. Quiesce AWindow without awaiting native stop. */
+    /** Disposal blocks app commands; native output remains owned until stop returns. */
     fun suspendOutput(target: O) {
         checkMain()
         if (output !== target || stopping) return
         outputLost = true
         wantsPlay = false
         ready = false
-        player?.let(detachViews)
     }
 
     fun beginStop() {
@@ -101,27 +90,22 @@ internal class VlcPlayerState<P : Any, O : Any>(
         stopping = true
         wantsPlay = false
         ready = false
-        detachedOutput = output
-        output = null
-        player?.let(detachViews)
     }
 
     fun finishStop(reusable: Boolean) {
         checkMain()
-        // detachViews clears Java references/callbacks, not the native producer. A failed
-        // startup or disposed holder must not be reattached to another vout, even when
-        // stop eventually returns. A rendered, intact output is reusable after the join.
-        if (!reusable || detachedOutput != null && (!displayedFrame || outputLost)) {
-            discardedOutput = detachedOutput
+        // Only a returned stop proves native vout/EGL ownership ended. Never enter
+        // detachViews/JNI on Main while an abandoned worker may hold the input lock.
+        if (reusable) {
+            player?.let(detachViews)
+        } else if (!retired) {
+            discardedOutput = output
             outputGeneration++
-        }
-        detachedOutput = null
-        displayedFrame = false
-        outputLost = false
-        if (!reusable) {
             retired = true
             player = null
         }
+        output = null
+        outputLost = false
         stopping = false
     }
 

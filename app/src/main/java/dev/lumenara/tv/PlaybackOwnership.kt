@@ -60,4 +60,6 @@ internal class PlaybackOwnership(
     fun holdInput(): CompletableDeferred<Unit> = session.holdInput()
     suspend fun awaitInputRelease() = session.awaitInputRelease()
     fun releaseInput(release: CompletableDeferred<Unit>) = session.releaseInput(release)
+    val outputGeneration get() = session.outputGeneration
+    fun replaceOutput() = session.replaceOutput()
 }

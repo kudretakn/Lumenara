@@ -44,4 +44,25 @@ class Wp18PlaybackOwnershipTest {
         assertThrows(IllegalStateException::class.java) { a.holdInput() }
         b.releaseInput(nextHeld)
     }
+    @Test fun abandonedVlcInvalidatesBothEnginesBeforeHandoffGateOpens() = runBlocking {
+        val route = PlaybackSession()
+        val vlc = PlaybackOwnership("VLC", session = route)
+        val media3 = PlaybackOwnership("Media3", session = route)
+        val oldGeneration = media3.outputGeneration.value
+        val held = vlc.holdInput()
+        val waiting = async {
+            media3.awaitInputRelease()
+            assertNotEquals("A queued producer must reject its captured output", oldGeneration,
+                media3.outputGeneration.value)
+            assertSame(vlc.outputGeneration, media3.outputGeneration)
+        }
+        yield()
+        assertFalse(waiting.isCompleted)
+        vlc.replaceOutput() // Published on watchdog retirement, before releasing the input.
+        vlc.releaseInput(held)
+        waiting.await()
+        val returnedVlc = PlaybackOwnership("return VLC", session = route)
+        assertEquals(media3.outputGeneration.value, returnedVlc.outputGeneration.value)
+    }
+
 }

@@ -63,6 +63,13 @@ class AudioSubtitleTest {
         // Media3 reports the shift output's applied clock; VLC reads native spuDelay.
         waitFor(SemanticsMatcher.expectValue(SubtitleEngineDelayUs, us))
     }
+    private fun vlcFrameCount(): Int = UiDevice.getInstance(InstrumentationRegistry.getInstrumentation())
+        .executeShellCommand("logcat -d --pid=${android.os.Process.myPid()} -s LumenaraVlc:I '*:S'")
+        .lineSequence().count { it.contains("playback first-frame ") }
+
+    private fun awaitVlcFrame(before: Int) {
+        screen.wp21Await("VLC decoded frame after engine switch") { vlcFrameCount() > before }
+    }
     private fun assertOptionsKeepRemoteFocus() {
         screen.onNodeWithText("Devamını göster").assertDoesNotExist()
         val focusedOption = isFocused() and hasAnyAncestor(hasTestTag("player-options"))
@@ -231,7 +238,9 @@ class AudioSubtitleTest {
                 waitFor(hasContentDescription("Tam ekran oynatıcı") and isFocused())
                 screen.dpad(Key.Menu)
                 optionsScrollTo(hasText("Motor: Media3/VLC"))
+                val beforeFirstVlc = vlcFrameCount()
                 select(hasText("Motor: Media3/VLC"))
+                awaitVlcFrame(beforeFirstVlc)
                 waitFor(SemanticsMatcher.expectValue(SemanticsProperties.StateDescription, "İndirilen altyazı etkin"))
                 assertEngineDelay(300_000L)
                 waitFor(hasContentDescription("Tam ekran oynatıcı") and isFocused())
@@ -263,6 +272,18 @@ class AudioSubtitleTest {
                         marks.all { it != null } && marks.map { it?.position }.distinct().size == 1
                     }
                 }
+                // Exercise both producers again while retaining the downloaded subtitle/cache.
+                screen.back()
+                waitFor(hasTestTag("player-options"))
+                optionsScrollTo(hasText("Motor: VLC/Media3"))
+                select(hasText("Motor: VLC/Media3"))
+                screen.wp21AwaitMedia3Ready(runBlocking { repo.address(dubbedVersion) })
+                screen.dpad(Key.Menu)
+                optionsScrollTo(hasText("Motor: Media3/VLC"))
+                val beforeReturnedVlc = vlcFrameCount()
+                select(hasText("Motor: Media3/VLC"))
+                awaitVlcFrame(beforeReturnedVlc)
+                waitFor(SemanticsMatcher.expectValue(SemanticsProperties.StateDescription, "İndirilen altyazı etkin"))
                 runBlocking {
                     val marks = versions.map { repo.library.mark(it.id)!! }
                     assertEquals(1, marks.map { it.position }.distinct().size)

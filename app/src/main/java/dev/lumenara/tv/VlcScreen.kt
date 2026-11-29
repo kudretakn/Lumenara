@@ -85,7 +85,6 @@ internal fun VlcScreen(
             target?.let { select(it, rows) }
         }
     }
-    BackHandler { if (panel) panel = false else if (!fullscreen.dismiss()) back() }
     if (!life.isAtLeast(Lifecycle.State.STARTED)) return
     val numbers = if (item.kind == "LIVE") rememberLiveNumberControl(model, item.source, item.id, select) else null
     val retry = rememberLiveRetry(item.id, ownership = session)
@@ -95,7 +94,14 @@ internal fun VlcScreen(
     // View inflation belongs to AndroidView on Main, never pausable/prefetched composition.
     // Playback waits for publication, so null -> view cannot cancel an already-open input.
     val controller = remember(context, model) { Wp18VlcPlayback(context, model) }
-    val outputGeneration = controller.outputGeneration
+    fun handoff(action: () -> Unit) {
+        scope.launch {
+            controller.awaitHandoff(session)
+            action()
+        }
+    }
+    BackHandler { if (panel) panel = false else if (!fullscreen.dismiss()) handoff(back) }
+    val outputGeneration by session.outputGeneration.collectAsState()
     var layout by remember(context, outputGeneration) { mutableStateOf<VLCVideoLayout?>(null) }
     val player by controller::player
     val activeMediaId by controller::activeMediaId
@@ -374,7 +380,8 @@ internal fun VlcScreen(
     }
     LaunchedEffect(controller, layout, outputGeneration, item.id, item.encryptedUrl, retry.generation) {
         val surface = layout ?: return@LaunchedEffect
-        controller.run(item, session, retry, surface, outputGeneration, liveUrls, unsupportedLive)
+        controller.run(item, session, retry, surface, outputGeneration, liveUrls,
+            unsupportedLive?.let { fallback -> { handoff(fallback) } })
     }
     Box(
         Modifier.fillMaxSize()
@@ -476,7 +483,8 @@ internal fun VlcScreen(
                 item {
                     PlayerOption(onClick = {
                         val time = player?.takeIf { activeMediaId == item.id && inputHasPlayed }?.time?.takeIf { it >= 0 }
-                        exo(time ?: session.startPosition(-1))
+                        val position = time ?: session.startPosition(-1)
+                        handoff { exo(position) }
                     }) { Text("Motor: VLC/Media3") }
                 }
                 item { VersionChoice(model, item) { version ->

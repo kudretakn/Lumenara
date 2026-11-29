@@ -56,7 +56,8 @@ internal class Wp18Media3Playback(
     suspend fun run(item: Item, session: PlaybackOwnership, binding: PlaybackOwnership.Binding,
         preview: Boolean, multi: Boolean, retry: LiveRetry, subtitle: MediaItem.SubtitleConfiguration?,
         liveUrls: LiveUrlCache?, decoderFailure: (Long) -> Unit,
-        awaitPreviousInput: suspend () -> Unit) = withContext(Dispatchers.Main.immediate) {
+        awaitPreviousInput: suspend () -> Unit,
+        outputGeneration: Int = session.outputGeneration.value) = withContext(Dispatchers.Main.immediate) {
         requireMainThread()
         session.configureProgress { model.progress(item, it.position, it.duration) }
         finish()
@@ -90,6 +91,8 @@ internal class Wp18Media3Playback(
                     ) { watchdog ->
                         awaitPreviousInput()
                         session.awaitInputRelease()
+                        if (outputGeneration != session.outputGeneration.value)
+                            throw kotlinx.coroutines.CancellationException("Playback output replaced during handoff")
                         val source = model.repo.library.source(item.source) ?: error("Kaynak kaldırıldı")
                         val url = if (item.kind == "LIVE" && liveUrls != null) liveUrls.address(item) else model.repo.address(item)
                         val saved = model.repo.library.mark(item.id)
@@ -119,6 +122,7 @@ internal class Wp18Media3Playback(
                             return session.owns(binding, engine.currentMediaItem?.mediaId)
                         }
                         var recorded = false
+                        var renderedFrame = false
                         var formats = ""
                         fun reconnect() {
                             if (reconnectRequested) return
@@ -129,6 +133,10 @@ internal class Wp18Media3Playback(
                                 override fun onRenderedFirstFrame() {
                                     if (!ownsInput()) return
                                     watchdog.firstFrame()
+                                    if (!renderedFrame) {
+                                        renderedFrame = true
+                                        android.util.Log.i("LumenaraPlayback", "playback first-frame generation=${binding.generation}")
+                                    }
                                     if (!preview && !multi) {
                                         Perf.since("channel", "channel_first_frame_media3")
                                     }

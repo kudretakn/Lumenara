@@ -188,7 +188,7 @@ class Wp02OptimizedSmokeTest {
             settleUi()
             val beforeVlc = frameCount("vlc")
             val reusedVlc = vlcCheckpoint()
-            // Also require a frame after detach/stop/reattach on the retained native player.
+            // Also require a frame after stop/detach/reattach on the retained native player.
             device.pressDPadDown()
             awaitVlcFrame("VLC channel change", reusedVlc)
             awaitFrame("vlc", beforeVlc)
@@ -196,10 +196,12 @@ class Wp02OptimizedSmokeTest {
             await("VLC mini-guide") { nodeWithTag("mini-guide") != null }
             closeGuide("VLC")
 
+            val beforeMedia3Return = media3FrameCount()
             activatePlayerOption("switch VLC to Media3", "Motor: VLC/Media3")
             await("Media3 surface return") {
                 nodeWithTag("vlc-player") == null && nodeWithTag("player-options") == null
             }
+            await("Media3 decoded frame after VLC", 60_000) { media3FrameCount() > beforeMedia3Return }
             settleUi()
             val beforeReturn = frameCount("media3")
             device.pressDPadUp()
@@ -479,6 +481,10 @@ class Wp02OptimizedSmokeTest {
             }.getOrElse { "<WorkSpec dump failed: $it>" })
         }
 
+    private fun media3FrameCount() = device.executeShellCommand(
+        "logcat -d --pid=${Process.myPid()} -s LumenaraPlayback:I '*:S'"
+    ).lineSequence().count { it.contains("playback first-frame ") }
+
     private fun frameCount(engine: String) = device.executeShellCommand(
         "logcat -d --pid=${Process.myPid()} -s LumenaraPerf:I '*:S'"
     ).lineSequence().count { it.contains("zap_first_frame ") && it.contains("engine=$engine") }
@@ -503,7 +509,7 @@ class Wp02OptimizedSmokeTest {
         val diagnostics = { recent.takeLast(50).joinToString("\n") }
         // A successful x86 device trace took 14.5s from play() to its first frame.
         // Allow 30s for output creation and retain the original 60s displayed-frame budget.
-        // Stop may emit vout errors while it drains an old decoder after detach. Attribute
+        // Stop may emit vout errors while it drains an old decoder. Attribute
         // those to cleanup, while checking every new play and every EGL connection failure.
         await("VLC decoded frame: $journey", 60_000, onTimeout = diagnostics) {
             val log = vlcLog()

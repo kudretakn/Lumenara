@@ -92,14 +92,16 @@ class VlcTest {
                     diagnostics.failure = failure.javaClass.simpleName
                     throw failure
                 } finally {
-                    diagnostics.phase = "detach listener and views on Main before stop"
-                    test.runOnMainSync { player.setEventListener(null); player.detachViews() }
+                    diagnostics.phase = "remove listener on Main before stop"
+                    test.runOnMainSync { player.setEventListener(null) }
                     diagnostics.phase = "cancel input"
                     input.cancel()
                     diagnostics.phase = "native stop"
                     player.stop()
                     diagnostics.phase = "clear media"
                     player.media = null
+                    diagnostics.phase = "detach views on Main after stop"
+                    test.runOnMainSync { player.detachViews() }
                     diagnostics.phase = "finish activity on Main"
                     test.runOnMainSync { activity.finish() }
                     diagnostics.phase = "release MediaPlayer"

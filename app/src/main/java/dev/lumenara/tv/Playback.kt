@@ -64,6 +64,7 @@ internal fun Video(
     val lifecycle by owner.lifecycle.currentStateFlow.collectAsState()
     val routeSession = remember { dev.lumenara.player.api.PlaybackSession() }
     val session = ownership ?: remember(item.id) { PlaybackOwnership(item.id, initial, routeSession) }
+    val outputGeneration by session.outputGeneration.collectAsState()
     if (!lifecycle.isAtLeast(Lifecycle.State.STARTED)) return
     val currentReady by rememberUpdatedState(ready)
     val currentEnded by rememberUpdatedState(ended)
@@ -93,10 +94,11 @@ internal fun Video(
         model.prefs.text("color", "Beyaz")
     }
         .collectAsStateWithLifecycle("Beyaz")
-    val binding = remember(session, item.id, item.encryptedUrl, attempt, subtitle, preview, multi) { session.newBinding() }
+    val binding = remember(session, item.id, item.encryptedUrl, attempt, subtitle, preview, multi, outputGeneration) { session.newBinding() }
     LaunchedEffect(error) { currentFailure(error.isNotEmpty()) }
     LaunchedEffect(controller, binding) {
-        controller.run(item, session, binding, preview, multi, retry, subtitle, liveUrls, decoderFailure, awaitPreviousInput)
+        controller.run(item, session, binding, preview, multi, retry, subtitle, liveUrls, decoderFailure,
+            awaitPreviousInput, outputGeneration)
     }
     DisposableEffect(controller) {
         onDispose {
@@ -112,45 +114,47 @@ internal fun Video(
         if (preview) stateDescription = if (playbackActive) "Oynatılıyor" else "Yükleniyor"
         else if (subtitleText.isNotBlank()) stateDescription = "Altyazı · $subtitleText"
     }) {
-        AndroidView(
-            factory = {
-                PlayerView(it).apply {
-                    useController = false
-                    isFocusable = false
-                    isFocusableInTouchMode = false
-                    descendantFocusability = android.view.ViewGroup.FOCUS_BLOCK_DESCENDANTS
-                    keepScreenOn = true
-                    videoOutput = this
-                }
-            },
-            onRelease = { it.player = null },
-            update = {
-                it.isFocusable = false
-                it.isFocusableInTouchMode = false
-                it.descendantFocusability = android.view.ViewGroup.FOCUS_BLOCK_DESCENDANTS
-                if (it.player !== player) it.player = player
-                it.subtitleView?.setFractionalTextSize(
-                    when (size) {
-                        "Küçük" -> 0.04f
-                        "Büyük" -> 0.075f
-                        else -> 0.055f
+        key(outputGeneration) {
+            AndroidView(
+                factory = {
+                    PlayerView(it).apply {
+                        useController = false
+                        isFocusable = false
+                        isFocusableInTouchMode = false
+                        descendantFocusability = android.view.ViewGroup.FOCUS_BLOCK_DESCENDANTS
+                        keepScreenOn = true
+                        videoOutput = this
                     }
-                )
-                it.subtitleView?.setApplyEmbeddedStyles(false)
-                it.subtitleView?.setStyle(
-                    androidx.media3.ui.CaptionStyleCompat(
-                        if (color == "Sarı") android.graphics.Color.YELLOW
-                        else android.graphics.Color.WHITE,
-                        android.graphics.Color.TRANSPARENT,
-                        android.graphics.Color.TRANSPARENT,
-                        androidx.media3.ui.CaptionStyleCompat.EDGE_TYPE_OUTLINE,
-                        android.graphics.Color.BLACK,
-                        null,
+                },
+                onRelease = { it.player = null },
+                update = {
+                    it.isFocusable = false
+                    it.isFocusableInTouchMode = false
+                    it.descendantFocusability = android.view.ViewGroup.FOCUS_BLOCK_DESCENDANTS
+                    if (it.player !== player) it.player = player
+                    it.subtitleView?.setFractionalTextSize(
+                        when (size) {
+                            "Küçük" -> 0.04f
+                            "Büyük" -> 0.075f
+                            else -> 0.055f
+                        }
                     )
-                )
-            },
-            modifier = Modifier.fillMaxSize(),
-        )
+                    it.subtitleView?.setApplyEmbeddedStyles(false)
+                    it.subtitleView?.setStyle(
+                        androidx.media3.ui.CaptionStyleCompat(
+                            if (color == "Sarı") android.graphics.Color.YELLOW
+                            else android.graphics.Color.WHITE,
+                            android.graphics.Color.TRANSPARENT,
+                            android.graphics.Color.TRANSPARENT,
+                            androidx.media3.ui.CaptionStyleCompat.EDGE_TYPE_OUTLINE,
+                            android.graphics.Color.BLACK,
+                            null,
+                        )
+                    )
+                },
+                modifier = Modifier.fillMaxSize(),
+            )
+        }
         FrameRateMatch(model, item.kind, frameRate, videoOutput, active = !preview && !multi)
         if (!preview) Reconnecting(retry)
         if (error.isNotEmpty()) {

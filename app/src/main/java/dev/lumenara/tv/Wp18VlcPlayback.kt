@@ -19,8 +19,15 @@ internal class Wp18VlcPlayback(private val context: Context, private val model: 
         create = { VlcEngine(context, PlaybackNetwork { Transport.client(it) }) },
         isRetired = { it.isRetired },
     )
-    var outputGeneration by mutableIntStateOf(0)
-        private set
+    private var activeAttempt: Job? = null // Main only.
+    private var handingOff = false
+    /** Keep the outgoing view tree alive while cleanup suspends on the bounded stop. */
+    suspend fun awaitHandoff(session: PlaybackOwnership) {
+        requireMainThread()
+        handingOff = true
+        activeAttempt?.cancelAndJoin()
+        session.awaitInputRelease()
+    }
     private var outputAdapter: VlcEngine? = null // Main only; disposal checks the exact layout.
     private var outputLayout: VLCVideoLayout? = null
     var player by mutableStateOf<MediaPlayer?>(null)
@@ -76,14 +83,17 @@ internal class Wp18VlcPlayback(private val context: Context, private val model: 
         activeMediaId = null
         message = ""
         val playbackScope = this
+        if (handingOff) return@withContext
+        activeAttempt = coroutineContext.job
         android.util.Log.d("LumenaraVlc", "playback waiting for mutex retry=${retry.generation}")
         adapters.withAdapter { adapter ->
             // A waiting attempt may have captured an output that cleanup just discarded.
             // Compose publishes a fresh layout and launches its replacement attempt.
-            if (layoutGeneration != outputGeneration) return@withAdapter
+            if (layoutGeneration != session.outputGeneration.value || handingOff) return@withAdapter
             val adapterOutputGeneration = adapter.outputGeneration
             android.util.Log.d("LumenaraVlc", "playback acquired mutex")
             session.awaitInputRelease()
+            if (layoutGeneration != session.outputGeneration.value || handingOff) return@withAdapter
             val inputRelease = session.holdInput()
             var engine: MediaPlayer? = null
             val binding = session.newBinding()
@@ -198,7 +208,6 @@ internal class Wp18VlcPlayback(private val context: Context, private val model: 
                                         trackRevision++
                                     }
                                     MediaPlayer.Event.EncounteredError -> {
-                                        adapter.invalidateOutput()
                                         nativePlaying = false
                                         focusOwner.stopped(item.kind == "LIVE")
                                         if (item.kind == "LIVE") reconnect()
@@ -262,7 +271,6 @@ internal class Wp18VlcPlayback(private val context: Context, private val model: 
                                     withContext(Dispatchers.Main.immediate) {
                                         requireMainThread()
                                         if (!ownStop && p === player && session.owns(binding, bindingId)) {
-                                            adapter.firstFrame(p)
                                             watchdog.firstFrame()
                                             android.util.Log.i("LumenaraVlc", "playback first-frame generation=$mediaGeneration")
                                             Perf.transitions.zapFirstFrame(perfRequest, "vlc")
@@ -295,7 +303,6 @@ internal class Wp18VlcPlayback(private val context: Context, private val model: 
             } catch (e: CancellationException) {
                 throw e
             } catch (e: Exception) {
-                adapter.invalidateOutput()
                 android.util.Log.w("LumenaraVlc", "VLC playback failed: ${e.javaClass.simpleName}")
                 if (item.kind == "LIVE" && e is dev.lumenara.vlc.UnsupportedVlcInputException && unsupportedLive != null) {
                     // A sticky audio fallback must still allow HLS/DASH channels to use Media3.
@@ -340,13 +347,13 @@ internal class Wp18VlcPlayback(private val context: Context, private val model: 
                             }
                         } finally {
                             // stop() joins the old native input before its descriptor closes.
-                            // Healthy live zaps retain the player and SurfaceViews. Failed
-                            // startup/disposal/abandoned stop requires a fresh native window.
+                            // Completed stops retain player/output even without a frame.
+                            // An abandoned stop invalidates BOTH engines' output generation.
                             try { adapter.stop() } finally {
                                 withContext(Dispatchers.Main.immediate) {
                                     if (adapter.outputGeneration != adapterOutputGeneration) {
-                                        outputGeneration++
-                                        android.util.Log.d("LumenaraVlc", "output-replace generation=$outputGeneration retired=${adapter.isRetired}")
+                                        session.replaceOutput()
+                                        android.util.Log.d("LumenaraVlc", "output-replace generation=${session.outputGeneration.value} retired=${adapter.isRetired}")
                                     }
                                     session.releaseInput(inputRelease)
                                 }

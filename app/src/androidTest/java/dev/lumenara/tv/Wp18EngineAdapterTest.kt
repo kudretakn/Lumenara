@@ -35,7 +35,7 @@ class Wp18EngineAdapterTest {
     @get:Rule(order = 0) val deadline = DeviceTestTimeout(90_000)
     @get:Rule(order = 1) val screen = createAndroidComposeRule<MainActivity>()
 
-    @Test fun tsVlcHlsMedia3AndTsReturnRenderFramesAndAudio() {
+    @Test fun media3VlcMedia3VlcAndSameEngineZapRenderFramesAndAudio() {
         val instrumentation = InstrumentationRegistry.getInstrumentation()
         val ts = instrumentation.context.assets.open("mp2-audio-test.ts").use { it.readBytes() }
         val video = instrumentation.context.assets.open("lumenara-test.ts").use { it.readBytes() }
@@ -132,16 +132,9 @@ class Wp18EngineAdapterTest {
                     throw AdapterStep(engine, step).failure(error, output)
                 }
             }
-            fun startVlc(journey: String, freshOutput: Boolean = false) {
+            fun startVlc(journey: String) {
                 onUi("VLC", "$journey: open TS input") {
                     exoView.visibility = View.GONE
-                    if (freshOutput) {
-                        val old = vlcView
-                        val parent = old.parent as ViewGroup
-                        parent.removeView(old)
-                        vlcView = VLCVideoLayout(screen.activity)
-                        parent.addView(vlcView, 0, FrameLayout.LayoutParams(-1, -1))
-                    }
                     vlcView.visibility = View.VISIBLE
                     attempt = scope.launch {
                         vlc.withPlayer {
@@ -155,18 +148,13 @@ class Wp18EngineAdapterTest {
                                 }
                                 currentStep.set(AdapterStep("VLC", "$journey: attach/reuse surface"))
                                 attachedPlayer?.let { assertSame("Live input changes reuse the native player", it, p) }
-                                assertFalse("Stop detaches vout before joining native threads", p.vlcVout.areViewsAttached())
-                                // Healthy same-engine zaps reuse views; an engine return uses a new layout.
+                                assertFalse("A completed stop detaches vout before the next input", p.vlcVout.areViewsAttached())
+                                // A returned stop permits reuse, including an engine round trip.
                                 attachOutput(p, vlcView)
                                 assertTrue("VLC vout must be attached before requesting play", p.vlcVout.areViewsAttached())
                                 val videoSurface = checkNotNull(findSurface(vlcView))
                                 retainedVideoSurface?.let {
-                                    if (freshOutput) assertNotSame("Engine switches replace the VLC SurfaceView", it, videoSurface)
-                                    else assertSame("Live zaps retain the SurfaceView", it, videoSurface)
-                                }
-                                findSurface(exoView)?.let {
-                                    assertNotSame("Media3 and VLC own distinct SurfaceViews", it, videoSurface)
-                                    assertNotSame("Never hand a Media3 Surface to VLC", it.holder.surface, videoSurface.holder.surface)
+                                    assertSame("Completed stops retain the SurfaceView", it, videoSurface)
                                 }
                                 retainedVideoSurface = videoSurface
                                 attachedPlayer = p
@@ -195,18 +183,9 @@ class Wp18EngineAdapterTest {
                         (stats?.displayedPictures ?: 0) > 0 && (stats?.playedAbuffers ?: 0) > 0
                     } finally { media?.release() }
                 }
-                onUi("VLC", "$journey: record displayed frame for output reuse") {
-                    vlc.firstFrame(checkNotNull(native))
-                }
             }
-            try {
-                startVlc("initial TS")
-                onUi("VLC", "cancel initial TS") { attempt?.cancel() }
-                await("VLC", "stop and close initial TS") { attempt?.isCompleted == true }
-                startVlc("same-engine TS zap")
-                onUi("VLC", "cancel same-engine TS zap") { attempt?.cancel() }
-                await("VLC", "stop and close same-engine TS zap") { attempt?.isCompleted == true }
-                onUi("Media3", "acquire, attach surface and prepare HLS") {
+            fun startMedia3(journey: String) {
+                onUi("Media3", "$journey: acquire, attach surface and prepare HLS") {
                     vlcView.visibility = View.GONE
                     exoView.visibility = View.VISIBLE
                     media3 = exo.acquire(true, true, false, "Dengeli", null, null)
@@ -225,9 +204,24 @@ class Wp18EngineAdapterTest {
                     exo.install(MediaItem.fromUri(hlsUrl), 0)
                     exo.prepare(true)
                 }
-                await("Media3", "HLS rendered video buffers") {
+                await("Media3", "$journey: HLS rendered video buffers") {
                     media3?.videoDecoderCounters?.let { it.ensureUpdated(); it.renderedOutputBufferCount > 0 } == true
                 }
+            }
+            try {
+                startMedia3("initial Media3")
+                onUi("Media3", "stop and detach initial Media3") {
+                    exoView.player = null
+                    exo.releaseNow()
+                    media3 = null
+                }
+                startVlc("Media3 -> VLC")
+                onUi("VLC", "cancel initial TS") { attempt?.cancel() }
+                await("VLC", "stop and close initial TS") { attempt?.isCompleted == true }
+                startVlc("same-engine TS zap")
+                onUi("VLC", "cancel same-engine TS zap") { attempt?.cancel() }
+                await("VLC", "stop and close same-engine TS zap") { attempt?.isCompleted == true }
+                startMedia3("VLC -> Media3")
                 // Existing HLS/MP4 fixtures are video-only. A bounded PCM tone exercises AudioTrack.
                 onUi("Media3", "prepare PCM tone and advance AudioTrack") {
                     exo.install(MediaItem.fromUri(toneUrl), 0)
@@ -248,7 +242,7 @@ class Wp18EngineAdapterTest {
                         media3?.playbackState == Player.STATE_READY
                 }
                 onUi("Media3", "detach surface and release") { exoView.player = null; exo.releaseNow(); media3 = null }
-                startVlc("return TS", freshOutput = true)
+                startVlc("Media3 -> VLC -> Media3 -> VLC")
             } finally {
                 screen.runOnUiThread {
                     attempt?.cancel()

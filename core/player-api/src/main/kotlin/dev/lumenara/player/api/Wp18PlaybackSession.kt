@@ -27,6 +27,10 @@ class PlaybackSession {
     private var switched = false
     private val requested = MutableStateFlow(EngineKind.MEDIA3)
     val requestedEngine = requested.asStateFlow()
+    private val output = MutableStateFlow(0)
+    /** Route-wide: an abandoned producer invalidates outputs for either engine. */
+    val outputGeneration = output.asStateFlow()
+    fun replaceOutput() { output.value++ }
 
     /** Keep a live fallback across zaps, reset the loop guard for each newly selected item. */
     fun select(item: Item, live: Boolean, preferred: EngineKind) {
