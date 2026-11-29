@@ -80,12 +80,16 @@ internal class S2Fixture : Closeable {
         required(By.res(Pattern.compile("hub|setup-screen")), "Hub/setup")
         requireJourney(device.hasObject(By.res("setup-screen")),
             "Fresh disposable AVD required; existing catalogs are rejected")
-        activate(By.res("setup-add-m3u"), "M3U setup")
+        activate(By.res("setup-add-m3u"), "Single-address source setup")
         // Setup.kt focuses the unified address field after the form is laid out.
         required(By.res("setup-address").focused(true), "Source form transition")
         val form = By.res("source-setup")
-        enterText(By.res("setup-name"), "S2 Profile fixture", "Fixture source name", form)
         enterText(By.res("setup-address"), server.url("/list").toString(), "Fixture playlist URL", form)
+        // No method, HTTP toggle or name is required. Complete the address action
+        // before activation, following the same focus transition as a remote keyboard.
+        required(By.res("setup-name").text(""), "Optional source name remains blank")
+        requireJourney(device.pressEnter(), "Complete source address")
+        required(By.res("setup-submit").enabled(true).focused(true), "Address completion save focus")
         activate(By.res("setup-submit"), "Import fixture source", form)
         required(By.res("hub"), "Imported Hub")
 

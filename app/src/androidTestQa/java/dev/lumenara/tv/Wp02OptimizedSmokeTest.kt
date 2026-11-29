@@ -74,7 +74,6 @@ class Wp02OptimizedSmokeTest {
         assertNotNull(worker.getConstructor(android.content.Context::class.java, parameters))
 
         val suffix = UUID.randomUUID().toString()
-        val name = "Wp02 $suffix"
         val first = "Wp02 One $suffix"
         val second = "Wp02 Two $suffix"
         val bytes = instrumentation.context.assets.open("lumenara-test.ts").use { it.readBytes() }
@@ -94,14 +93,26 @@ class Wp02OptimizedSmokeTest {
             launch()
             await("setup or Hub") { nodeWithTag("setup-screen") != null || nodeWithTag("hub") != null }
             if (nodeWithTag("setup-screen") == null) openSources()
-            activate("add M3U") { nodeWithTag("setup-add-m3u") }
-            setText("setup-name", name)
+            activate("add source address") { nodeWithTag("setup-add-m3u") }
+            await("unified address form focus") { nodeWithTag("setup-address")?.isFocused == true }
             setText("setup-address", server.url("/list?wp02-token=fixture").toString())
+            // The single-address journey leaves the optional name empty and completes
+            // the address keyboard action, which scrolls/focuses the primary button.
+            assertTrue(nodeWithTag("setup-name")?.text.isNullOrEmpty())
+            instrumentation.sendKeyDownUpSync(KeyEvent.KEYCODE_ENTER)
+            settleUi()
+            await("address completion focuses enabled save") {
+                nodeWithTag("setup-submit")?.let { it.isFocused && it.isEnabled } == true
+            }
             activate("submit source") { nodeWithTag("setup-submit") }
+            val importRequest = server.takeRequest(10, TimeUnit.SECONDS)
+            assertNotNull("Address submission must start the local playlist import", importRequest)
+            assertEquals("/list", importRequest!!.requestUrl!!.encodedPath)
             await("populated Hub") { nodeWithTag("hub") != null }
 
             // Real Room-generated implementation and Vault write path, through the real UI.
-            val sourceId = scalar("SELECT id FROM sources WHERE name = ?", name)!!
+            val sourceId = scalar("SELECT source FROM wp23_active_items WHERE title = ? LIMIT 1", first)!!
+            assertEquals(server.url("/").host, scalar("SELECT name FROM sources WHERE id = ?", sourceId))
             assertEquals("17", scalar("PRAGMA user_version"))
             val endpoint = scalar("SELECT endpoint FROM sources WHERE id = ?", sourceId)!!
             assertFalse(endpoint.contains("wp02-token"))
@@ -266,6 +277,8 @@ class Wp02OptimizedSmokeTest {
         assertTrue(nodeWithTag(tag)!!.performAction(AccessibilityNodeInfo.ACTION_SET_TEXT, Bundle().apply {
             putCharSequence(AccessibilityNodeInfo.ACTION_ARGUMENT_SET_TEXT_CHARSEQUENCE, value)
         }))
+        await("field $tag text applied") { nodeWithTag(tag)?.text?.toString() == value }
+        settleUi()
     }
 
     private fun closeGuide(engine: String) {

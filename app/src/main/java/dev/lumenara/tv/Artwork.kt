@@ -57,7 +57,8 @@ internal fun artworkRequest(context: Context, address: String, allowHttp: Boolea
         }
         address.replace(Regex("/t/p/[^/]+/"), "/t/p/$size/")
     } else address
-    // Permission is part of both cache keys: a permissive redirect must never seed a strict request.
+    // Retain the legacy flag's cache partitions. Both permit provider HTTP now; built-in
+    // hosts and TLS downgrades are guarded by the image transport regardless of the flag.
     val cacheKey = "$allowHttp:$url"
     return ImageRequest.Builder(context).data(url).size(width.coerceAtLeast(1), height.coerceAtLeast(1))
         .setParameter(IMAGE_HTTP, allowHttp, memoryCacheKey = null)

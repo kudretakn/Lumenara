@@ -11,9 +11,8 @@ import javax.crypto.SecretKey
 import javax.crypto.spec.GCMParameterSpec
 import javax.crypto.spec.SecretKeySpec
 
-internal class Vault(private val context: Context) {
+internal class Vault(private val context: Context, private val alias: String = "lumenara.catalog.v1") {
     private val key: SecretKey by lazy { StartupPerf.measure("startup_keystore_key") {
-        val alias = "lumenara.catalog.v1"
         val store = KeyStore.getInstance("AndroidKeyStore").apply { load(null) }
         val wrapping =
             store.getKey(alias, null) as? SecretKey

@@ -67,19 +67,34 @@ class S5ArtworkPipelineTest {
         }
     }
 
-    @Test fun permissionKeysStillSeparatePermissiveMemoryAndDiskFromStrictHttp() = runBlocking {
+    @Test fun legacyPermissionKeysStaySeparateWhileProviderHttpIsAutomatic() = runBlocking {
         withFixture { fixture ->
             val address = fixture.server.url("/permission").toString()
             fixture.server.enqueue(image(png(android.graphics.Color.RED)))
             val permitted = artworkRequest(context, address, true, 96, 54)
-            val strict = artworkRequest(context, address, false, 96, 54)
-            assertNotEquals(permitted.diskCacheKey, strict.diskCacheKey)
-            assertNotEquals(permitted.memoryCacheKey, strict.memoryCacheKey)
-            assertTrue(fixture.loader.execute(permitted) is SuccessResult)
-            assertTrue(fixture.loader.execute(strict) is ErrorResult)
+            val legacyFalse = artworkRequest(context, address, false, 96, 54)
+            assertNotEquals(permitted.diskCacheKey, legacyFalse.diskCacheKey)
+            assertNotEquals(permitted.memoryCacheKey, legacyFalse.memoryCacheKey)
+            assertEquals(DataSource.NETWORK, (fixture.loader.execute(permitted) as SuccessResult).dataSource)
+            // Q8 makes HTTP automatic for provider hosts even with an old false flag.
+            // Different bytes prove neither memory nor disk crosses the legacy partitions.
+            fixture.server.enqueue(image(png(android.graphics.Color.BLUE)))
+            val loaded = fixture.loader.execute(legacyFalse) as SuccessResult
+            assertEquals(DataSource.NETWORK, loaded.dataSource)
+            assertEquals(android.graphics.Color.BLUE, (loaded.drawable as BitmapDrawable).bitmap.getPixel(0, 0))
+            assertEquals(DataSource.MEMORY_CACHE, (fixture.loader.execute(legacyFalse) as SuccessResult).dataSource)
             fixture.loader.memoryCache?.clear()
-            assertTrue(fixture.loader.execute(strict) is ErrorResult)
-            assertEquals(1, fixture.server.requestCount)
+            val retained = fixture.loader.execute(legacyFalse) as SuccessResult
+            assertEquals(DataSource.DISK, retained.dataSource)
+            assertEquals(android.graphics.Color.BLUE, (retained.drawable as BitmapDrawable).bitmap.getPixel(0, 0))
+            val original = fixture.loader.execute(permitted) as SuccessResult
+            assertEquals(DataSource.DISK, original.dataSource)
+            assertEquals(android.graphics.Color.RED, (original.drawable as BitmapDrawable).bitmap.getPixel(0, 0))
+            assertEquals(2, fixture.server.requestCount)
+            for (flag in listOf(false, true)) {
+                assertTrue(fixture.loader.execute(artworkRequest(context,
+                    "http://image.tmdb.org/t/p/original/blocked.png", flag, 96, 54)) is ErrorResult)
+            }
         }
     }
 

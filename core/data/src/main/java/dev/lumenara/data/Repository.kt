@@ -19,6 +19,7 @@ import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.currentCoroutineContext
 import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.cancel
+import kotlinx.coroutines.cancelAndJoin
 import org.json.JSONObject
 
 data class SourceSpec(
@@ -51,12 +52,15 @@ data class SourceSpec(
 data class LiveWindow(val rows: List<Item>, val revision: Long, val hidden: List<String>)
 
 @OptIn(kotlinx.coroutines.ExperimentalCoroutinesApi::class)
-class Repository private constructor(private val context: Context, private val db: LibraryDb) {
+class Repository private constructor(
+    private val context: Context,
+    private val db: LibraryDb,
+    private val vault: Vault = Vault(context),
+    private val preferences: Preferences = Preferences(context),
+) {
     val library = db.library()
     val guide = db.guide()
-    private val vault = Vault(context)
     private val metadata = Metadata(context, vault)
-    private val preferences = Preferences(context)
     private val restoreTransaction = wp16RestoreTransaction(db, vault, preferences, metadata)
     private val spool = EncryptedSpool(vault)
     // Called on IO by the process coordinator, before publishing this instance.
@@ -349,6 +353,17 @@ class Repository private constructor(private val context: Context, private val d
                 startup(context) { database }
             }
 
+        /** Resources are owned by RepositoryTestIsolation, never by the process singleton. */
+        @VisibleForTesting
+        internal suspend fun isolatedForTesting(context: Context, database: LibraryDb,
+            store: androidx.datastore.core.DataStore<androidx.datastore.preferences.core.Preferences>,
+            keyAlias: String): Repository {
+            require(keyAlias.startsWith("lumenara.test.") && keyAlias.length > "lumenara.test.".length)
+            val vault = Vault(context, keyAlias)
+            return Repository(context, database, vault, Preferences(store, vault::encrypt, vault::decrypt))
+                .also { it.recoverBeforePublication() }
+        }
+
         private fun startup(context: Context, database: () -> LibraryDb): StartupCoordinator = coordinator ?: synchronized(this) {
             coordinator ?: StartupCoordinator {
                 val db = StartupPerf.measureSync("startup_room_build") { database() }
@@ -369,6 +384,13 @@ class Repository private constructor(private val context: Context, private val d
         // Compatibility for existing non-suspending callers. UI startup uses awaitReady.
         fun get(context: Context): Repository = instance
             ?: kotlinx.coroutines.runBlocking { awaitReady(context) }
+    }
+
+    @VisibleForTesting
+    internal suspend fun closeIsolatedForTesting() {
+        check(this !== instance) { "Cannot close the process repository" }
+        catalogScope.coroutineContext[kotlinx.coroutines.Job]!!.cancelAndJoin()
+        liveScope.coroutineContext[kotlinx.coroutines.Job]!!.cancelAndJoin()
     }
 
     suspend fun probeSourceAccount(spec: SourceSpec, progress: ImportProgress? = null): XtreamAccount? =
