@@ -14,6 +14,8 @@ import androidx.compose.runtime.*
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.test.*
 import androidx.compose.ui.test.junit4.createAndroidComposeRule
+import androidx.compose.ui.semantics.SemanticsActions
+import androidx.compose.ui.input.key.Key
 import androidx.lifecycle.*
 import androidx.lifecycle.compose.LocalLifecycleOwner
 import androidx.media3.common.Player
@@ -43,6 +45,57 @@ class Wp04PlaybackDeviceTest {
         "WP04 phase=${phase.get()}; ${lastPlaybackState.get()}"
     }
     @get:Rule(order = 1) val screen = createAndroidComposeRule<MainActivity>()
+
+    /** Real route + adapters. Playing/Vout/UI presence alone never satisfy this test. */
+    @Test fun media3VlcMedia3VlcHandoffRendersWithoutNativeWindowConflict() = fixture { _, model, rows ->
+        val instrumentation = InstrumentationRegistry.getInstrumentation()
+        val prefs = Preferences(instrumentation.targetContext)
+        val saved = runBlocking { listOf("engine", "fallback").associateWith { prefs.text(it).first() } }
+        val marker = "handoff-test-${System.nanoTime()}"
+        onMain { android.util.Log.i("LumenaraOutput", marker) }
+        fun diagnostics(): String = android.os.ParcelFileDescriptor.AutoCloseInputStream(
+            instrumentation.uiAutomation.executeShellCommand("logcat -d --pid=${android.os.Process.myPid()}"))
+            .bufferedReader().use { it.readText() }.substringAfter(marker, "")
+        fun frames(engine: String) = diagnostics().lineSequence().count {
+            it.contains("LumenaraOutput") && it.contains("rendered_frame engine=$engine")
+        }
+        fun awaitFrame(engine: String, before: Int) {
+            phase.set("handoff: await $engine rendered frame")
+            screen.wp21Await("$engine rendered frame; phase=${phase.get()}") { frames(engine) > before }
+        }
+        try {
+            runBlocking { prefs.set("engine", "Media3"); prefs.set("fallback", "Kapalı") }
+            val first = frames("media3")
+            screen.runOnUiThread {
+                screen.activity.setContent {
+                    LumenaraTheme { Playback(model, rows[0], rows, {}, {}, {}, initial = 0) }
+                }
+            }
+            awaitFrame("media3", first)
+            for ((label, engine) in listOf("Media3/VLC" to "vlc", "VLC/Media3" to "media3", "Media3/VLC" to "vlc")) {
+                val before = frames(engine)
+                phase.set("handoff: $label")
+                screen.wp21AwaitNode(hasContentDescription("Tam ekran oynatıcı") and isFocused())
+                screen.wp21AwaitWindowFrames()
+                instrumentation.sendKeyDownUpSync(KeyEvent.KEYCODE_MENU)
+                screen.onNodeWithTag("player-options").performScrollToNode(hasText("Motor: $label"))
+                val target = hasText("Motor: $label")
+                screen.wp21AwaitWindowFrames()
+                screen.onNode(target).assertIsDisplayed().performSemanticsAction(SemanticsActions.RequestFocus)
+                screen.wp21AwaitNode(target and isFocused())
+                screen.onNode(target and isFocused()).performKeyInput { pressKey(Key.DirectionCenter) }
+                // No channel zap/retry between the switch and its frame assertion.
+                awaitFrame(engine, before)
+            }
+            val logs = diagnostics()
+            assertTrue("App diagnostics must be readable", logs.contains("LumenaraOutput"))
+            assertFalse("Native window conflict in app diagnostics:\n$logs",
+                logs.contains("already connected", ignoreCase = true))
+        } finally {
+            onMain { screen.activity.setContent { } }
+            runBlocking { saved.forEach { (key, value) -> prefs.set(key, value) } }
+        }
+    }
 
     private class Owner : LifecycleOwner {
         val registry = LifecycleRegistry(this)

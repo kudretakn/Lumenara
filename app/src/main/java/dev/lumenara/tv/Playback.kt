@@ -313,36 +313,58 @@ internal fun Playback(
     val requestedEngine by key(ownership) {
         routeSession.requestedEngine.collectAsState(context = Dispatchers.Main.immediate)
     }
-    if (requestedEngine == dev.lumenara.player.api.EngineKind.VLC) {
-        VlcScreen(
-            model,
-            item,
-            initial,
-            { pos ->
-                ownership.switchTo(dev.lumenara.player.api.EngineKind.MEDIA3, pos)
-            },
-            back,
-            group = group,
-            subtitle = subtitle,
-            attachSubtitle = { subtitle = it },
-            select = { channel, rows -> selectChannel(channel, rows) },
-            zap = ::move,
-            liveUrls = liveUrls,
-            livePlaying = { playingLive = true },
-            unsupportedLive = if (preferred != "VLC" && fallback == "Açık") ({
-                ownership.switchTo(dev.lumenara.player.api.EngineKind.MEDIA3, 0)
-            }) else null,
-            next = { if (item.kind == "EPISODE") move(1) },
-            sleepTimer = activeSleepTimer,
-            sleepTimerVersion = sleepTimerVersion,
-            onSleepTimerChanged = { sleepTimerVersion++ },
-            episodeEnded = ::episodeEnded,
-            delayMs = delayMs,
-            delayReady = preferenceKey.isNotEmpty(),
-            changeSubtitleDelay = ::changeSubtitleDelay,
-            ownership = ownership,
-            seriesCatalog = episodeCatalog,
-        )
+    // Keep the outgoing AndroidView alive while native output teardown is in flight.
+    // A request changes routing only after the bounded session barrier, never on composition.
+    var routedEngine by remember { mutableStateOf(requestedEngine) }
+    var routeGeneration by remember { mutableLongStateOf(0) }
+    LaunchedEffect(routeSession) {
+        withContext(Dispatchers.Main.immediate) {
+            // Serialize requests: cancelling an in-flight handoff could leave its old
+            // controller retired while the route still displays that controller.
+            routeSession.requestedEngine.collect { target ->
+                if (target != routedEngine) {
+                    android.util.Log.i("LumenaraOutput", "handoff begin from=$routedEngine to=$target")
+                    val released = routeSession.handoffTo(target)
+                    android.util.Log.i("LumenaraOutput",
+                        "handoff from=$routedEngine to=$target released=$released generation=${routeSession.output.generation}")
+                    routeGeneration++
+                    routedEngine = target
+                }
+            }
+        }
+    }
+    if (routedEngine == dev.lumenara.player.api.EngineKind.VLC) {
+        key(routeGeneration) {
+            VlcScreen(
+                model,
+                item,
+                initial,
+                { pos ->
+                    ownership.switchTo(dev.lumenara.player.api.EngineKind.MEDIA3, pos)
+                },
+                back,
+                group = group,
+                subtitle = subtitle,
+                attachSubtitle = { subtitle = it },
+                select = { channel, rows -> selectChannel(channel, rows) },
+                zap = ::move,
+                liveUrls = liveUrls,
+                livePlaying = { playingLive = true },
+                unsupportedLive = if (preferred != "VLC" && fallback == "Açık") ({
+                    ownership.switchTo(dev.lumenara.player.api.EngineKind.MEDIA3, 0)
+                }) else null,
+                next = { if (item.kind == "EPISODE") move(1) },
+                sleepTimer = activeSleepTimer,
+                sleepTimerVersion = sleepTimerVersion,
+                onSleepTimerChanged = { sleepTimerVersion++ },
+                episodeEnded = ::episodeEnded,
+                delayMs = delayMs,
+                delayReady = preferenceKey.isNotEmpty(),
+                changeSubtitleDelay = ::changeSubtitleDelay,
+                ownership = ownership,
+                seriesCatalog = episodeCatalog,
+            )
+        }
         return
     }
     val numbers = if (live) rememberLiveNumberControl(model, item.source, item.id) { channel, rows ->
@@ -401,26 +423,28 @@ internal fun Playback(
             }
             .focusable()
     ) {
-        Video(
-            model,
-            item,
-            Modifier.fillMaxSize(),
-            ready = { engine = it },
-            failure = { failed = it },
-            liveRetry = retry,
-            ownership = ownership,
-            subtitle = subtitle,
-            subtitleDelayUs = subtitleDelay,
-            subtitleDelayMs = delayMs,
-            liveUrls = liveUrls,
-            livePlaying = { playingLive = true },
-            decoderFailure = { pos ->
-                if (fallback == "Açık") ownership.fallbackToVlc(pos)
-            },
-            ended = {
-                if (item.kind == "EPISODE") episodeEnded()
-            },
-        )
+        key(routeGeneration) {
+            Video(
+                model,
+                item,
+                Modifier.fillMaxSize(),
+                ready = { engine = it },
+                failure = { failed = it },
+                liveRetry = retry,
+                ownership = ownership,
+                subtitle = subtitle,
+                subtitleDelayUs = subtitleDelay,
+                subtitleDelayMs = delayMs,
+                liveUrls = liveUrls,
+                livePlaying = { playingLive = true },
+                decoderFailure = { pos ->
+                    if (fallback == "Açık") ownership.fallbackToVlc(pos)
+                },
+                ended = {
+                    if (item.kind == "EPISODE") episodeEnded()
+                },
+            )
+        }
         if (!panel && !sleepCountdown) FullscreenOverlay(model, item, group, fullscreen,
             { channel, rows -> selectChannel(channel, rows) },
             { panel = true },

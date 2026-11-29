@@ -23,6 +23,11 @@ import androidx.compose.ui.test.assertIsFocused
 import androidx.compose.ui.test.junit4.createAndroidComposeRule
 import androidx.compose.ui.test.onNodeWithTag
 import androidx.compose.ui.unit.dp
+import androidx.compose.ui.viewinterop.AndroidView
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.cancel
+import kotlinx.coroutines.launch
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.channels.Channel
@@ -38,6 +43,42 @@ import java.util.concurrent.atomic.AtomicReference
 
 class LayoutReentrancyTest {
     @get:Rule val screen = createAndroidComposeRule<ComponentActivity>()
+
+    @Test fun nativeOutputWaitsForAttachedLayoutAndResumesBeyondViewCallbacks() {
+        lateinit var output: android.widget.FrameLayout
+        val scope = CoroutineScope(SupervisorJob() + Dispatchers.Main.immediate)
+        val completed = CompletableDeferred<Unit>()
+        var inLayout = false
+        try {
+            screen.runOnUiThread {
+                output = object : android.widget.FrameLayout(screen.activity) {
+                    override fun onLayout(changed: Boolean, left: Int, top: Int, right: Int, bottom: Int) {
+                        inLayout = true
+                        try { super.onLayout(changed, left, top, right, bottom) }
+                        finally { inLayout = false }
+                    }
+                }
+                scope.launch {
+                    output.awaitAttachedLayout()
+                    assertFalse("Native attachment must run beyond layout", inLayout)
+                    assertTrue(output.isAttachedToWindow && output.width > 0 && output.height > 0)
+                    completed.complete(Unit)
+                }
+                assertFalse("Factory creation alone is not output readiness", completed.isCompleted)
+            }
+            screen.setContent { AndroidView(factory = { output }, modifier = Modifier.fillMaxSize()) }
+            screen.waitUntil(5_000) { completed.isCompleted }
+            val readyAgain = CompletableDeferred<Unit>()
+            screen.runOnUiThread {
+                // An already laid-out view must not wait for a future bounds change.
+                scope.launch { output.awaitAttachedLayout(); readyAgain.complete(Unit) }
+                assertFalse("Even ready views resume beyond the calling callback", readyAgain.isCompleted)
+            }
+            screen.waitUntil(5_000) { readyAgain.isCompleted }
+        } finally {
+            screen.runOnUiThread { scope.cancel() }
+        }
+    }
 
     @Test fun listRestorationResumedInsideMeasureWaitsBeforeForcingLayout() = restore(grid = false)
     @Test fun gridRestorationResumedInsideMeasureWaitsBeforeForcingLayout() = restore(grid = true)

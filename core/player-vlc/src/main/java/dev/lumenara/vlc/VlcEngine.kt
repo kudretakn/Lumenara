@@ -65,8 +65,30 @@ class VlcEngine(private val context: Context, private val network: PlaybackNetwo
     /** Same Main-thread attachment as before; retain the window if its player must be abandoned. */
     fun attachViews(layout: VLCVideoLayout) {
         checkThread()
+        check(layout.isAttachedToWindow && layout.width > 0 && layout.height > 0) {
+            "VLC output must be attached and sized before native startup"
+        }
         output = layout
-        checkNotNull(player).attachViews(layout, null, true, false)
+        val p = checkNotNull(player)
+        val generation = outputGeneration
+        p.vlcVout.addCallback(object : org.videolan.libvlc.interfaces.IVLCVout.Callback {
+            override fun onSurfacesCreated(vout: org.videolan.libvlc.interfaces.IVLCVout) {
+                Log.d("LumenaraVlc", "output surfaces-created generation=$generation width=${layout.width} height=${layout.height}")
+            }
+            override fun onSurfacesDestroyed(vout: org.videolan.libvlc.interfaces.IVLCVout) {
+                Log.d("LumenaraVlc", "output surfaces-destroyed generation=$generation")
+            }
+        })
+        trace("surface-attach") {
+            Log.d("LumenaraVlc", "output geometry generation=$outputGeneration attached=${layout.isAttachedToWindow} width=${layout.width} height=${layout.height}")
+            // VideoHelper installs its layout-change listener during attachViews. The
+            // AndroidView can already have its final bounds, so no later change is owed.
+            // Cache geometry before AWindow registers its native handle; otherwise a
+            // resumed input can wait for output setup before it ever reports Playing.
+            p.vlcVout.setWindowSize(layout.width, layout.height)
+            p.attachViews(layout, null, true, false)
+            p.updateVideoSurfaces()
+        }
     }
 
     /** Called inside withPlayer; cancellation cannot strand a descriptor or partially installed media. */

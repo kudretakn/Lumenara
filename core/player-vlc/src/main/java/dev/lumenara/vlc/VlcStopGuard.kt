@@ -6,7 +6,7 @@ import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.withTimeoutOrNull
 
 /** Called under the engine mutex on IO. Only the JNI stop moves to a daemon thread. */
-internal class VlcStopGuard(private val timeoutMs: Long = 10_000) {
+internal class VlcStopGuard(private val timeoutMs: Long = dev.lumenara.player.api.OUTPUT_HANDOFF_TIMEOUT_MS) {
     @Volatile var outputGeneration = 0L
         private set
 
