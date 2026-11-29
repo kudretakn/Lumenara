@@ -193,7 +193,7 @@ internal fun ChannelLogo(model: LibraryModel, item: Item, logo: String?, modifie
     }
     val fallback = remember(item.title, compact) {
         if (compact) channelCardInitials(item.title)
-        else item.title.trim().split(Regex("\\s+")).take(2).joinToString(" ")
+        else s9ChannelFallbackTitle(item.title)
     }
     val tone = channelTones[Math.floorMod(item.title.hashCode(), channelTones.size)]
     Box((if (decodeSize > 0) modifier else modifier.onSizeChangedAfterLayout { measured?.value = it }).clip(RoundedCornerShape(Radii.channelLogo))
