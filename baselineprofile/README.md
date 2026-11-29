@@ -1,116 +1,202 @@
-# WP20 baseline/startup profile candidates
+# S2 baseline/startup profile candidates
 
-Automatic generation is disabled. Application profile rules and startup DEX layout
-optimization are disabled pending measured improvement on the same optimized
-**release** variant. The old handwritten bootstrap rules were not measurement
-proof and have been removed. Dependency-provided library profiles remain normal
-library inputs. ProfileInstaller remains unchanged.
+Automatic generation is disabled. AGP **does consume** the existing handwritten
+`app/src/main/baseline-prof.txt` and dependency-provided library profiles.
+The hand rules are coarse bootstrap inputs, not measured coverage evidence; S2
+leaves them intact. `app/src/main/startup-prof.txt` contains only a comment and
+`dexLayoutOptimization=false`: startup DEX layout optimization is disabled.
+ProfileInstaller remains enabled. An embedded profile, a written ART profile and
+compiled code are three different states. Rule counts alone establish none of
+the latter two or the useful coverage of the packaged, R8-rewritten result.
 
 ## Explicit emulator-only generation
 
-Never generate profiles on the owner's TV or any physical device. Ordinary `test`,
-`lintDebug`, debug APK/test APK, QA and release assemblies exclude the producer
-module entirely and require no device. Device-free dependency bootstrap may include
-it with `-Pwp20.bootstrapDependencies=true`; that does not enable connected-device
-collection. Settings restrict bootstrap to `wp20ResolveAndLockAll` and
-`:baselineprofile:assembleNonMinifiedRelease` / `:baselineprofile:assembleBenchmarkRelease`; any other requested task fails before projects
-are configured, so bootstrap cannot expose an ungated connected test task.
+Never generate profiles or run this comparison on a physical device. This package
+has no TV operations. Only a disposable **API36 Android TV x86_64 emulator** is
+permitted. Ordinary test, lint, debug, QA and release builds exclude the producer
+and require no device. `automaticGenerationDuringBuild=false` stays unchanged.
 
-Only `-Pwp20.generateProfiles=true` enables collection. Before configuring any
-project, settings run `Wp20ProfileGate.py`, which requires all of:
+Settings include the producer only with `-Pwp20.generateProfiles=true` or the
+restricted, device-free dependency bootstrap described in
+[Wp20Build.md](../gradle/Wp20Build.md). The generation flag runs
+`Wp20ProfileGate.py` before project configuration. It requires an explicit
+`ANDROID_SERIAL`, an exact allowlist entry, an online boot-complete QEMU emulator,
+API36, primary ABI x86_64 and Leanback. Every target query specifies `adb -s` and
+has a 15-second timeout. There is no USB/IP device, wildcard or API fallback.
 
-- An explicit `ANDROID_SERIAL` matching an exact entry in `Wp20EmulatorSerials.txt`.
-- An `emulator-<digits>` serial, online and boot-complete.
-- QEMU, API **36**, x86_64 and Android TV/Leanback features.
+The reviewed allowlist is `Wp20EmulatorSerials.txt`, currently **emulator-5580**.
+`S2Fixture.requireEmulator` independently requires that same exact serial, QEMU,
+API, ABI and TV feature before starting the fixture or either benchmark arm.
+Changing the allowed emulator requires reviewing both checks. `S2Run.py` also
+rejects any additional attached device, including offline entries, so a connected
+Gradle task cannot fan out onto a physical device. Do not launch other devices
+while the job runs. Use a new AVD for each collection; never clear/uninstall an
+existing installation to prepare it.
 
-The checked-in allowlist contains only `emulator-5580`. Use a fresh disposable
-Android TV API36 x86_64 AVD on that serial, or explicitly review/change the allowlist
-for another emulator serial. There is no wildcard, IP/USB device, first-connected
-device, API fallback or managed-device path. Every adb query specifies `-s`; it
-has a 15-second timeout and any missing/wrong value fails. Instrumentation checks
-API, ABI, QEMU and the host-provided serial again before touching the app.
+## Fixture and journeys
 
-After the lead has completed [dependency bootstrap](../gradle/Wp20Build.md):
+`BaselineProfileGenerator.startupAndBrowse` requires fresh Setup, adds a source
+through the real M3U UI, and seeds real history through brief local playback.
+`S2Fixture` runs MockWebServer bound to loopback port **18762**, serving 48 live
+entries, one movie and a two-episode series. The source uses HTTP compatibility
+explicitly; no production HTTP policy changes. Three recent channels cover a PNG
+success, HTTP404 terminal fallback and missing-address fallback. A movie and an
+unfinished episode populate the movie/series resume shelf. VOD seeding waits for
+advancing progress; Live seeding waits for a new first-frame event. Both resume
+cards and the recent shelf must be found before collection begins. There is no
+direct database or DataStore manipulation, schema change or production test hook.
+
+Assets are synthetic: `S2Artwork.png` is a solid 64x36 RGB image;
+`S2Fixture.mp4` is a silent 120-second, 160x90, 5fps H.264 baseline blue video.
+The video can be reproduced with FFmpeg:
 
 ```sh
-ANDROID_SERIAL=emulator-5580 ./gradlew --no-configuration-cache -Pwp20.generateProfiles=true :app:generateReleaseBaselineProfile
+ffmpeg -f lavfi -i color=c=blue:s=160x90:r=5 -t 120 -c:v libx264 \
+  -profile:v baseline -pix_fmt yuv420p -an -movflags +faststart -map_metadata -1 \
+  baselineprofile/src/main/assets/S2Fixture.mp4
 ```
 
-PowerShell (Python 3 must be available as `python3` on PATH):
+Collections have separate prefixes:
 
-```powershell
-$env:ANDROID_SERIAL = "emulator-5580"
-.\gradlew.bat --no-configuration-cache -Pwp20.generateProfiles=true :app:generateReleaseBaselineProfile
+- `Wp20Startup`: cold launch of the populated source, actual focused Hub Live
+  navigation, populated recent shelf and `startup_hub_full_draw`, which waits for
+  terminal visible artwork outcomes. Only this collection sets
+  `includeInStartupProfile=true`. Fixture import/history playback is outside it.
+- `Wp20Browse`: a short Live grid/DPAD journey, Movies grid/details, populated
+  Search results and Hub return. `includeInStartupProfile=false` keeps browse-only
+  methods out of the startup-layout candidate. Shared cold-path methods can appear
+  in both baseline collections.
+
+Both collections require strict stability. Missing controls, history, focus,
+artwork outcomes or journeys fail the invocation; none is logged-and-skipped.
+The server stays alive throughout each collection/comparison session. The fixed
+loopback address survives the optimized APK replacement and both benchmark arms.
+A first served success and HTTP error are required during seeding; later launches
+retain normal app image caches. The full-draw marker establishes the app's terminal
+draw diagnostic, not independently verified display presentation.
+
+## Candidate storage and safe runner
+
+Pinned plugin **1.5.0** requires `saveInSrc=true` when automatic generation is off.
+With `mergeIntoMain=true` and the **default** output directory, generated files go
+to `app/src/main/generated/baselineProfiles/{baseline-prof,startup-prof}.txt`.
+They do not replace the hand-kept `app/src/main/{baseline-prof,startup-prof}.txt`.
+A later build can consume both source directories; leaving candidates there
+changes ordinary build inputs. No explicit `baselineProfileOutputDir` is set.
+Collection intermediates are redirected to
+`build/wp20-profile-candidates/<module>/` by the existing opt-in configuration.
+
+Prefer the guarded runner on a fresh disposable emulator/workspace:
+
+```sh
+ANDROID_SERIAL=emulator-5580 python3 -B scripts/perf/S2Run.py \
+  --output /tmp/s2-profile --source-sha FULL_40_CHARACTER_GIT_SHA \
+  --ci-run-url https://github.com/OWNER/REPO/actions/runs/RUN_ID
 ```
 
-The plugin uses its non-debuggable, non-minified release-derived collection build,
-which retains emulator native libraries. This is **collection**, not performance
-proof for the minified shipping release. Do not run a generic generation command
-that also collects QA. Do not assemble/distribute a collection invocation's output.
-Direct `generate*BaselineProfile` commands without opt-in fail explicitly.
+The runner refuses stale candidate/build/output directories, passes the host gate,
+collects with `:app:generateReleaseBaselineProfile`, copies candidates/raw profiles
+and logs to the artifact directory, then builds the optimized comparison APK.
+It removes generated source candidates in `finally`, including on failures and
+normal timeout termination, and restores/checks the two hand files. Forced host
+termination may prevent cleanup: inspect the generated directory after any abrupt
+stop before ordinary builds. No runner operation commits, pushes or promotes rules.
 
-The single `startupAndBrowse` test requires fresh Setup and seeds 48 local live
-channels plus one movie through the real UI. It rejects existing catalogs rather
-than skipping fixture preparation. It never clears app data or starts playback.
-Use a new disposable AVD for another generation session; no uninstall/data-clear
-or production source operation is part of this procedure.
+For collection alone, after dependency bootstrap, the release-specific command is:
 
-Two collections have distinct prefixes: `Wp20Startup` covers cold startup and Hub
-navigation only (`includeInStartupProfile=true`); `Wp20Browse` covers live category,
-channel grid and DPAD focus movement, movie category/grid/details, populated search
-results and return to Hub (`includeInStartupProfile=false`). Missing setup controls,
-fixture/category, grid, poster, details, result or focus movement fails the test;
-no journey is logged-and-skipped. Strict profile stability is required. The local
-HTTP server stays alive through both collections. Profile collection is opt-in
-tooling, outside the ordinary app device-suite budget and CI test inventory.
+```sh
+ANDROID_SERIAL=emulator-5580 ./gradlew --no-configuration-cache \
+  --dependency-verification=strict -Pwp20.generateProfiles=true \
+  -Pandroid.testInstrumentationRunnerArguments.class=dev.lumenara.baselineprofile.BaselineProfileGenerator \
+  :app:generateReleaseBaselineProfile
+```
 
-## Candidate storage and promotion
+This direct command leaves source candidates in place: archive and remove only the
+generated directory before ordinary builds. Do not use the aggregate generation
+task (it could include QA). The non-minified release-derived collection APK retains
+emulator native libraries; its performance is not release evidence.
 
-`automaticGenerationDuringBuild=false` and `saveInSrc=true` are required together
-by the pinned AndroidX baseline-profile plugin **1.5.0**. `mergeIntoMain=true` and
-`baselineProfileOutputDir="."` keep generated output at
-`app/src/main/{baseline-prof,startup-prof}.txt`; the plugin's default output
-subdirectory would instead be `generated/baselineProfiles`.
+## Opt-in CI and compilation comparison
 
-The opt-in invocation redirects every module's build directory under root
-`build/wp20-profile-candidates/<module>/` for collection intermediates. This does
-**not** isolate the source profile output: successful explicit generation can
-replace both app source profiles, and subsequent ordinary builds consume those
-files. Review their diff immediately and restore the pre-collection contents
-before ordinary builds until same-release evidence supports retaining the rules.
-Preserve the producer's raw
-`Wp20Startup-*-prof.txt` and `Wp20Browse-*-prof.txt`, task logs, test result and
-merged candidate with the collection SHA, catalog fixture and emulator image/API.
-Both collections and every journey must pass in the same invocation; partial or
-stale files from failed invocations are unusable. Inspect candidates for app rules
-and verify the startup candidate excludes browse-only methods.
+Manually dispatch **Android CI** with `s2_baseline_profile=true`. Only that event
+and boolean enable the new `baseline-profile` job; pull requests and pushes never
+enable it. Existing jobs and required checks are unchanged. The job uses the same
+API36 TV image, 1080p profile, 3GB RAM, 2GB disk, SwiftShader, animation settings
+and 900-second boot timeout as the existing device jobs; the runner's explicit
+[`emulator-port`](https://github.com/ReactiveCircus/android-emulator-runner/blob/v2/action.yml)
+input selects the allowlisted 5580 port. Collection/comparison has a 30-minute
+outer timeout; any crash, hang, missing result or failed compilation check fails.
+Artifacts are uploaded even on failure, and no workflow step commits changes.
+The existing `scripts/test-results/Wp01ReleaseGate.py` rejects **every skipped CI
+job**, so it needs a lead-owned reviewed exception for this optional job before
+normal runs can be used for publication. That release-gate change is outside S2
+ownership and is deliberately deferred; existing required jobs are unchanged.
 
-Before retaining an application profile, the lead must:
+The existing catalog, producer locks and verification metadata already include
+`androidx.benchmark:benchmark-macro-junit4:1.5.0` (and macro/common/traceprocessor
+transitives) and `com.squareup.okhttp3:mockwebserver:4.12.0`. No dependency/version,
+lock or checksum changes are needed for S2. Strict locking/verification stays on.
+If resolution exposes a missing artifact/configuration, the lead must verify and
+bootstrap its real evidence; never disable verification or hand-edit a lock.
 
-1. Build A and B from the same code/dependencies with the same release build type,
-   R8/resource rules, ABI selection, signing, fixture and runtime conditions. A has
-   no candidate application rules; B has the candidate. Do not compare debug, QA,
-   non-minified collection APKs or different ABIs as evidence for shipping release.
-2. Run at least five paired process-cold and five warm trials after profile
-   installation/ART compilation. Record APK SHA/bytes/ABI/certificate/versionCode,
-   profile-install result, full-Hub p50/p95/max, frame times, real CPU15 and PSS.
-   Fresh-install first launch is separate: ProfileInstaller cannot precompile an
-   APK before installation/compilation. Follow `docs/perf/common.md` and PLAN's
-   measurement definitions; do not clear user data or downgrade a TV installation.
-3. Require measured target improvement with unrelated p95/CPU/PSS regression no
-   greater than 5%; repeat noisy pairs. TV collection/instrumentation is forbidden.
-   Any optional owner TV validation uses only CI-signed, increasing-versionCode,
-   same-certificate upgrades and the non-destructive measurement protocol.
-4. Only after review, retain the accepted baseline and startup rules in the app
-   source files in a follow-up change, enable startup layout optimization if its
-   same-release evidence supports it, and include the complete measurement report.
-   Keep automatic generation disabled. Verify the final APK's packaged profiles
-   and strict emulator/upgrade/player checks before release.
+`S2StartupComparisonTest` runs separately after collection, using the plugin's
+**benchmarkRelease** app and producer APKs. The app inherits release R8 and resource
+shrinking, is non-debuggable/profileable, is signed by the plugin's CI debug key
+when release has no signing configuration, and retains emulator native libraries.
+It is an explicit **x86_64 experiment artifact**, not a shipping ARM release.
+The runner requires a nonempty R8 mapping, manifest identity, packaged baseline
+and x86_64 ABI, then installs with `-r` to preserve the fixture. It never compares
+collection or QA timings. Both arms use the exact same installed APK/DEX, signing,
+resources, source/history and ABI selection. Only compilation mode changes:
 
-No candidate has been generated or measured for WP20; application profiles remain
-disabled. The host safety gate has deterministic device-free tests in
-`app/src/test/python/Wp20ProfileGateTest.py`. The collection itself needs lead
-API36 emulator execution and same-release performance measurement.
+1. `aColdNone`: `CompilationMode.None`, ten process-cold launches.
+2. `bColdRequiredProfile`: `Partial(BaselineProfileMode.Require, warmupIterations=0)`,
+   ten process-cold launches. Missing installation/compilation fails Macrobenchmark.
 
-References: [AndroidX generation/storage configuration](https://developer.android.com/topic/performance/baselineprofiles/configure-baselineprofiles),
-[startup versus baseline profiles](https://developer.android.com/topic/performance/baselineprofiles/difference-baseline-startup).
+Before **every** measured launch, the test records the app's existing dexopt block
+and requires verify/run-from-apk for None or speed-profile for Partial. These statuses
+verify the requested compilation mode, not method-level coverage. Only the
+`EMULATOR` benchmark warning is suppressed. There are no generic failure suppressions.
+The order is fixed and ART resets occur per arm; retained JIT/cache effects within
+an arm, image cache and order/thermal noise still need lead review and repeated,
+order-reversed experiments. The job does not claim a randomized causal speed result.
+
+`S2StartupComparison.json` retains raw samples, n, nearest-rank p50/p95/max for
+Macrobenchmark `timeToInitialDisplayMs` and separately the existing app
+full-Hub process-age draw diagnostic. The latter is not independently verified
+presentation, and there is no reportFullyDrawn-based full-display claim. JSON also
+binds the APK SHA/source/CI URL, compilation evidence and experiment limitations.
+`S36ProfileInspect.json` inventories that exact optimized APK's packaged profiles,
+manifest, signature, R8 mapping and processing log. Raw benchmark JSON/Perfetto
+traces, per-launch compilation text, candidates, raw collection rules, APK and
+logs remain artifacts. Missing/duplicate samples/evidence fail reporting.
+
+The merged profile includes hand, library and generated inputs: None versus Require
+measures useful **merged-profile compilation**, not the incremental value of just
+the generated rules. Startup layout remains disabled in both arms; measure layout
+separately in a later controlled experiment. Do not promote merely because a
+candidate has many rules or an embedded profile asset.
+
+## Review and validation
+
+No candidate is generated, measured or retained by this implementation change.
+Installed/compiled state and exact packaged coverage remain unmeasured until the
+lead runs the emulator job or supplies an existing APK for offline inspection.
+Inspect R8 rewriting and startup-vs-browse raw candidates before retaining rules.
+The job's emulator timing is mechanism evidence; it makes no ARM32 speed claim.
+Promotion also needs the lead's same-release frame/CPU/PSS and regression review
+under [common.md](../docs/perf/common.md), with startup layout isolated separately.
+API28 behavior QA remains the existing lead/CI smoke check. This package performs
+no physical-device operation, compilation reset or profile generation.
+
+Device-free checks (no Gradle or device):
+
+```sh
+python3 -B -m unittest discover -s scripts/perf -p 'S2*Test.py' -v
+python3 -B -m unittest discover -s app/src/test/python -p 'Wp20ProfileGateTest.py' -v
+python3 -B -m unittest discover -s scripts/perf -p 'S36*Test.py' -v
+```
+
+Lead execution is still required to compile the Kotlin producer and run its gated
+collection/comparison. References: [profile configuration](https://developer.android.com/topic/performance/baselineprofiles/configure-baselineprofiles),
+[baseline versus startup profiles](https://developer.android.com/topic/performance/baselineprofiles/difference-baseline-startup).

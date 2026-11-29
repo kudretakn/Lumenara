@@ -6,6 +6,11 @@ on:
   pull_request:
   workflow_dispatch:
     inputs:
+      s2_baseline_profile:
+        description: 'Collect candidates and compare cold startup on the allowlisted API36 TV emulator (no commits)'
+        required: false
+        type: boolean
+        default: false
       wp20_cache_evidence:
         description: 'Time two clean builds with caches off, then two with caches on (full existing task scopes)'
         required: false
@@ -347,3 +352,52 @@ jobs:
           WP10_NEEDS: ${{ toJSON(needs) }}
           GH_TOKEN: ${{ github.token }}
         run: python3 scripts/Wp10DeviceGate.py --shard-reports device-shards --num-shards ${{ env.DEBUG_API36_SHARDS }} --download-run-id '${{ github.run_id }}' --repository '${{ github.repository }}'
+
+  baseline-profile:
+    if: github.event_name == 'workflow_dispatch' && inputs.s2_baseline_profile
+    runs-on: ubuntu-latest
+    timeout-minutes: 60
+    permissions:
+      contents: read
+    env:
+      ANDROID_SERIAL: emulator-5580
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: '17'
+      - uses: gradle/actions/setup-gradle@v4
+      - uses: android-actions/setup-android@v3
+        with:
+          packages: platform-tools platforms;android-36 build-tools;36.0.0 ndk;${{ env.WP10_NDK_VERSION }}
+      - name: Require reviewed dependency locks and checksums
+        run: python3 -B gradle/Wp20DependencyEvidence.py
+      - name: Verify S2 host tooling
+        run: python3 -B -m unittest discover -s scripts/perf -p 'S2*Test.py' -v
+      - name: Enable KVM
+        run: |
+          echo 'KERNEL=="kvm", GROUP="kvm", MODE="0666", OPTIONS+="static_node=kvm"' | sudo tee /etc/udev/rules.d/99-kvm4all.rules
+          sudo udevadm control --reload-rules
+          sudo udevadm trigger --name-match=kvm
+      - name: Collect and compare on the allowlisted emulator
+        uses: reactivecircus/android-emulator-runner@v2
+        with:
+          api-level: 36
+          target: android-tv
+          arch: x86_64
+          profile: tv_1080p
+          ram-size: 3072M
+          disk-size: 2048M
+          emulator-boot-timeout: 900
+          disable-animations: true
+          emulator-port: 5580
+          emulator-options: '-no-window -no-snapshot -gpu swiftshader_indirect -noaudio -no-boot-anim -camera-back none'
+          script: timeout --signal=TERM --kill-after=120s 30m python3 -B scripts/perf/S2Run.py --output '${{ runner.temp }}/s2-profile' --source-sha '${{ github.sha }}' --ci-run-url '${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}'
+      - name: Upload profile candidates and startup comparison
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: s2-baseline-profile-${{ github.sha }}
+          path: ${{ runner.temp }}/s2-profile/
+          if-no-files-found: error
