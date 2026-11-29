@@ -15,7 +15,7 @@ internal class UserStateCarry(
 ) {
     private val library = db.library()
     suspend fun carryRows(source: String, xtream: Boolean): List<CarryRow> {
-        val rows = library.carryRows(source, legacy = xtream)
+        val rows = library.carryRows(source, legacy = xtream) + library.wp23RetiredCarryRows(source, legacy = xtream)
         return if (xtream) legacyCarryRows(rows) else rows
     }
 
@@ -57,7 +57,7 @@ internal class UserStateCarry(
         }
         val now = System.currentTimeMillis()
         val snapshots = preferences.orphanSnapshots(now)
-        val storedRows = library.carryRows(id, legacy = true)
+        val storedRows = library.carryRows(id, legacy = true) + library.wp23RetiredCarryRows(id, legacy = true)
         val rows = decodeRemovalSnapshot {
             if (spec.user.isNotEmpty()) legacyCarryRows(storedRows) else storedRows.map { row ->
                 row.copy(urlHash = row.legacyUrl.takeIf { it.isNotEmpty() }

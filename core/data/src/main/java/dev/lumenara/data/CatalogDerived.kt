@@ -8,22 +8,22 @@ import dev.lumenara.catalog.categorySortKey
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.ensureActive
 
-@Entity(tableName = "catalog_derived_state", foreignKeys = [ForeignKey(entity = Source::class,
-    parentColumns = ["id"], childColumns = ["source"], onDelete = ForeignKey.CASCADE)])
-data class CatalogDerivedState(@PrimaryKey val source: String, val phase: String = "derive",
-    val cursor: String = "", val title: String = "", val number: Int = 0, val safeNumber: Int = 0)
+@Entity(tableName = "catalog_derived_state", primaryKeys = ["catalogGeneration", "source"])
+data class CatalogDerivedState(val source: String, val phase: String = "derive",
+    val cursor: String = "", val title: String = "", val number: Int = 0, val safeNumber: Int = 0,
+    @ColumnInfo(defaultValue = "0") val catalogGeneration: Long = 0)
 
-@Entity(tableName = "category_counts", primaryKeys = ["source", "kind", "category"],
-    foreignKeys = [ForeignKey(entity = Source::class, parentColumns = ["id"], childColumns = ["source"], onDelete = ForeignKey.CASCADE)])
+@Entity(tableName = "category_counts", primaryKeys = ["catalogGeneration", "source", "kind", "category"])
 data class CategoryCount(val source: String, val kind: String, val category: String, val count: Int,
-    val isAdult: Boolean, val sortOrder: String = "", val searchKey: String = "")
+    val isAdult: Boolean, val sortOrder: String = "", val searchKey: String = "",
+    @ColumnInfo(defaultValue = "0") val catalogGeneration: Long = 0)
 
-@Entity(tableName = "catalog_stats", primaryKeys = ["source", "kind", "showAdult"],
-    foreignKeys = [ForeignKey(entity = Source::class, parentColumns = ["id"], childColumns = ["source"], onDelete = ForeignKey.CASCADE)])
-data class CatalogStat(val source: String, val kind: String, val showAdult: Boolean, val count: Int)
+@Entity(tableName = "catalog_stats", primaryKeys = ["catalogGeneration", "source", "kind", "showAdult"])
+data class CatalogStat(val source: String, val kind: String, val showAdult: Boolean, val count: Int,
+    @ColumnInfo(defaultValue = "0") val catalogGeneration: Long = 0)
 
-data class DerivedAssignment(val id: String, val cleanTitle: String, val sortKey: String, val isAdult: Boolean)
-data class ChannelAssignment(val id: String, val channelNumber: Int, val safeChannelNumber: Int)
+data class DerivedAssignment(val id: String, val cleanTitle: String, val sortKey: String, val isAdult: Boolean, val catalogGeneration: Long = 0)
+data class ChannelAssignment(val id: String, val channelNumber: Int, val safeChannelNumber: Int, val catalogGeneration: Long = 0)
 data class DerivedTitleCandidate(val id: String, val title: String, val displayTitle: String, val category: String)
 data class NumberCandidate(val id: String, val sortKey: String, val isAdult: Boolean)
 data class StoredChannelNumber(val id: String, val channelNumber: Int, val safeChannelNumber: Int)
@@ -32,68 +32,77 @@ data class DerivedCandidate(val id: String, val source: String, val kind: String
     val categoryWinner: Boolean, val winner: Boolean, val safeWinner: Boolean)
 
 @Dao
-interface CatalogDerivedDao {
+interface CatalogDerivedDao : Wp23GenerationDao {
     // An unfinished DDL-only upgrade is loading, not an empty catalog. This probe
     // stays on sources/state; startup must never scan items to decide readiness.
     @Query("""SELECT NOT EXISTS(SELECT 1 FROM sources s
-        LEFT JOIN catalog_derived_state d ON d.source=s.id
+        LEFT JOIN wp23_active_derived d ON d.source=s.id
         WHERE (:source='' OR s.id=:source) AND (d.source IS NULL OR d.phase!='done'))""")
     fun ready(source: String): Flow<Boolean>
 
     // Sources/state only: a completed catalog never gets rechecked by scanning items.
-    @Query("""SELECT s.id FROM sources s LEFT JOIN catalog_derived_state d ON d.source=s.id
+    @Query("""SELECT s.id FROM sources s LEFT JOIN wp23_active_derived d ON d.source=s.id
         WHERE d.source IS NULL OR d.phase!='done' ORDER BY s.id LIMIT 1""")
     suspend fun pendingSource(): String?
-    @Query("SELECT * FROM catalog_derived_state WHERE source=:source")
+    @Query("SELECT * FROM wp23_active_derived WHERE source=:source")
     suspend fun state(source: String): CatalogDerivedState?
-    @Upsert suspend fun save(state: CatalogDerivedState)
-    @Upsert suspend fun save(rows: List<CategoryCount>)
-    @Upsert suspend fun stats(rows: List<CatalogStat>)
-    @androidx.room.Update(entity = Item::class) suspend fun derive(rows: List<DerivedAssignment>)
-    @androidx.room.Update(entity = Item::class) suspend fun channels(rows: List<ChannelAssignment>)
-    @Query("DELETE FROM category_counts WHERE source=:source") suspend fun clearCategories(source: String)
-    @Query("DELETE FROM catalog_stats WHERE source=:source") suspend fun clearStats(source: String)
-    @Query("SELECT * FROM category_counts WHERE source=:source") suspend fun categories(source: String): List<CategoryCount>
-    @Query("SELECT * FROM catalog_stats WHERE source=:source") suspend fun stats(source: String): List<CatalogStat>
-    @Query("SELECT * FROM category_counts WHERE source=:source AND kind=:kind AND category=:category")
+    @Upsert suspend fun wp23Save(state: CatalogDerivedState)
+    suspend fun save(state: CatalogDerivedState) = wp23Save(state.copy(catalogGeneration = wp23Head(state.source)))
+    @Upsert suspend fun wp23SaveCategories(rows: List<CategoryCount>)
+    suspend fun save(rows: List<CategoryCount>) = wp23SaveCategories(rows.map { it.copy(catalogGeneration = wp23Head(it.source)) })
+    @Upsert suspend fun wp23SaveStats(rows: List<CatalogStat>)
+    suspend fun stats(rows: List<CatalogStat>) = wp23SaveStats(rows.map { it.copy(catalogGeneration = wp23Head(it.source)) })
+    @androidx.room.Update(entity = Item::class) suspend fun wp23Rawderive(rows: List<DerivedAssignment>)
+    @Transaction suspend fun derive(rows: List<DerivedAssignment>) {
+        wp23Rawderive(rows.map { it.copy(catalogGeneration = wp23GenerationForId(it.id)) })
+    }
+    @androidx.room.Update(entity = Item::class) suspend fun wp23Rawchannels(rows: List<ChannelAssignment>)
+    @Transaction suspend fun channels(rows: List<ChannelAssignment>) {
+        wp23Rawchannels(rows.map { it.copy(catalogGeneration = wp23GenerationForId(it.id)) })
+    }
+    @Query("DELETE FROM category_counts WHERE catalogGeneration=COALESCE((SELECT generation FROM catalog_heads WHERE source=category_counts.source),0) AND source=:source") suspend fun clearCategories(source: String)
+    @Query("DELETE FROM catalog_stats WHERE catalogGeneration=COALESCE((SELECT generation FROM catalog_heads WHERE source=catalog_stats.source),0) AND source=:source") suspend fun clearStats(source: String)
+    @Query("SELECT * FROM wp23_active_categories WHERE source=:source") suspend fun categories(source: String): List<CategoryCount>
+    @Query("SELECT * FROM wp23_active_stats WHERE source=:source") suspend fun stats(source: String): List<CatalogStat>
+    @Query("SELECT * FROM wp23_active_categories WHERE source=:source AND kind=:kind AND category=:category")
     suspend fun category(source: String, kind: String, category: String): CategoryCount?
-    @Query("SELECT * FROM catalog_stats WHERE source=:source AND kind=:kind AND showAdult=:show")
+    @Query("SELECT * FROM wp23_active_stats WHERE source=:source AND kind=:kind AND showAdult=:show")
     suspend fun stat(source: String, kind: String, show: Boolean): CatalogStat?
-    @Query("DELETE FROM catalog_stats WHERE source=:source AND kind=:kind AND showAdult=:show")
+    @Query("DELETE FROM catalog_stats WHERE catalogGeneration=COALESCE((SELECT generation FROM catalog_heads WHERE source=catalog_stats.source),0) AND source=:source AND kind=:kind AND showAdult=:show")
     suspend fun deleteStat(source: String, kind: String, show: Boolean)
-    @Query("DELETE FROM category_counts WHERE source=:source AND kind=:kind AND category=:category")
+    @Query("DELETE FROM category_counts WHERE catalogGeneration=COALESCE((SELECT generation FROM catalog_heads WHERE source=category_counts.source),0) AND source=:source AND kind=:kind AND category=:category")
     suspend fun deleteCategory(source: String, kind: String, category: String)
-    @Query("""SELECT COUNT(*) FROM items i WHERE i.source=:source AND i.kind=:kind AND i.category=:category
-        AND (i.versionKey='' OR NOT EXISTS(SELECT 1 FROM items v WHERE v.versionKey=i.versionKey
+    @Query("""SELECT COUNT(*) FROM wp23_active_items i WHERE i.source=:source AND i.kind=:kind AND i.category=:category
+        AND (i.versionKey='' OR NOT EXISTS(SELECT 1 FROM wp23_active_items v WHERE v.versionKey=i.versionKey
             AND v.category=i.category AND v.versionRank<i.versionRank))""")
     suspend fun categorySize(source: String, kind: String, category: String): Int
-    @Query("""SELECT COUNT(*) FROM items i WHERE i.source=:source AND i.kind=:kind AND
+    @Query("""SELECT COUNT(*) FROM wp23_active_items i WHERE i.source=:source AND i.kind=:kind AND
         ((:show=1 AND (i.versionKey='' OR i.isRepresentative=1)) OR
-        (:show=0 AND i.isAdult=0 AND (i.versionKey='' OR NOT EXISTS(SELECT 1 FROM items v
+        (:show=0 AND i.isAdult=0 AND (i.versionKey='' OR NOT EXISTS(SELECT 1 FROM wp23_active_items v
             WHERE v.versionKey=i.versionKey AND v.isAdult=0 AND v.versionRank<i.versionRank))))""")
     suspend fun statSize(source: String, kind: String, show: Boolean): Int
-    @Query("""SELECT kind,SUM(count) AS count FROM catalog_stats WHERE showAdult=:showAdult
+    @Query("""SELECT kind,SUM(count) AS count FROM wp23_active_stats WHERE showAdult=:showAdult
         AND (:source='' OR source=:source) GROUP BY kind ORDER BY kind""")
     fun totals(source: String, showAdult: Boolean): Flow<List<HubTotal>>
-    @Query("""SELECT id,title,displayTitle,category FROM items INDEXED BY index_items_source_id WHERE source=:source AND id>:cursor ORDER BY id LIMIT :limit""")
+    @Query("""SELECT id,title,displayTitle,category FROM wp23_active_items WHERE source=:source AND id>:cursor ORDER BY id LIMIT :limit""")
     suspend fun rows(source: String, cursor: String, limit: Int): List<DerivedTitleCandidate>
-    @Query("""SELECT id,sortKey,isAdult FROM items INDEXED BY index_items_source_kind_sortKey_id
+    @Query("""SELECT id,sortKey,isAdult FROM wp23_active_items
         WHERE source=:source AND kind='LIVE' AND (sortKey,id)>(:title,:id)
         ORDER BY sortKey,id LIMIT :limit""")
     suspend fun channels(source: String, title: String, id: String, limit: Int): List<NumberCandidate>
     @Query("""SELECT i.id,i.source,i.kind,i.title,i.displayTitle,i.category,i.isAdult,
-        (i.versionKey='' OR NOT EXISTS(SELECT 1 FROM items v WHERE v.versionKey=i.versionKey
+        (i.versionKey='' OR NOT EXISTS(SELECT 1 FROM wp23_active_items v WHERE v.versionKey=i.versionKey
             AND v.category=i.category AND v.versionRank<i.versionRank)) AS categoryWinner,
         (i.versionKey='' OR i.isRepresentative=1) AS winner,
-        (i.isAdult=0 AND (i.versionKey='' OR NOT EXISTS(SELECT 1 FROM items v
+        (i.isAdult=0 AND (i.versionKey='' OR NOT EXISTS(SELECT 1 FROM wp23_active_items v
             WHERE v.versionKey=i.versionKey AND v.isAdult=0 AND v.versionRank<i.versionRank))) AS safeWinner
-        FROM items i INDEXED BY index_items_source_id WHERE i.source=:source AND i.id>:cursor ORDER BY i.id LIMIT :limit""")
+        FROM wp23_active_items i WHERE i.source=:source AND i.id>:cursor ORDER BY i.id LIMIT :limit""")
     suspend fun counts(source: String, cursor: String, limit: Int): List<DerivedCandidate>
-    @Query("SELECT id,channelNumber,safeChannelNumber FROM items WHERE id IN (:ids) AND kind='LIVE' AND (:source='' OR source=:source)")
+    @Query("SELECT id,channelNumber,safeChannelNumber FROM wp23_active_items WHERE id IN (:ids) AND kind='LIVE' AND (:source='' OR source=:source)")
     suspend fun numbered(source: String, ids: List<String>): List<StoredChannelNumber>
-    @Query("SELECT * FROM items WHERE source=:source AND channelNumber=:number AND kind='LIVE' LIMIT 1")
+    @Query("SELECT * FROM wp23_active_items WHERE source=:source AND channelNumber=:number AND kind='LIVE' LIMIT 1")
     suspend fun channel(source: String, number: Int): Item?
-    @Query("SELECT * FROM items WHERE source=:source AND safeChannelNumber=:number AND kind='LIVE' LIMIT 1")
+    @Query("SELECT * FROM wp23_active_items WHERE source=:source AND safeChannelNumber=:number AND kind='LIVE' LIMIT 1")
     suspend fun safeChannel(source: String, number: Int): Item?
 
 }
@@ -156,6 +165,11 @@ class CatalogDerivedBackfill(private val db: LibraryDb) {
             phase = state.phase
             var next = state
             when (state.phase) {
+                "reset" -> {
+                    dao.clearCategories(source)
+                    dao.clearStats(source)
+                    next = CatalogDerivedState(source)
+                }
                 "derive" -> {
                     val rows = dao.rows(source, state.cursor, limit)
                     dao.derive(rows.map { row ->

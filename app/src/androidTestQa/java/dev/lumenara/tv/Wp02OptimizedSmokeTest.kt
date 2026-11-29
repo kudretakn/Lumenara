@@ -104,11 +104,11 @@ class Wp02OptimizedSmokeTest {
 
             // Real Room-generated implementation and Vault write path, through the real UI.
             val sourceId = scalar("SELECT id FROM sources WHERE name = ?", name)!!
-            assertEquals("16", scalar("PRAGMA user_version"))
+            assertEquals("17", scalar("PRAGMA user_version"))
             val endpoint = scalar("SELECT endpoint FROM sources WHERE id = ?", sourceId)!!
             assertFalse(endpoint.contains("wp02-token"))
             assertFalse(endpoint.startsWith("http"))
-            val encryptedUrl = scalar("SELECT encryptedUrl FROM items WHERE source = ? LIMIT 1", sourceId)!!
+            val encryptedUrl = scalar("SELECT encryptedUrl FROM wp23_active_items WHERE source = ? LIMIT 1", sourceId)!!
             assertFalse(encryptedUrl.contains("wp02-token"))
             assertFalse(encryptedUrl.startsWith("http"))
             val wrapped = context.getSharedPreferences("vault", 0).getString("data-key", null)

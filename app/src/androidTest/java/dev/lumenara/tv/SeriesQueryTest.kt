@@ -12,12 +12,12 @@ import org.junit.Assert.*
 import org.junit.Test
 
 class SeriesQueryTest {
-    @Test fun episodeQueriesProbeTheParentAndNeverScanTheCatalog() = runBlocking {
+    @Test fun episodeQueriesProbeTheParentAndNeverScanTheCatalog(): Unit = runBlocking {
         val context = InstrumentationRegistry.getInstrumentation().targetContext
         val captured = AtomicReference<Pair<String, List<Any?>>>()
         val db = Room.inMemoryDatabaseBuilder(context, LibraryDb::class.java)
             .setQueryCallback({ sql, args ->
-                if (sql.contains("SELECT * FROM items WHERE parent=")) captured.set(sql to args.toList())
+                if (sql.contains("SELECT * FROM wp23_active_items WHERE parent=")) captured.set(sql to args.toList())
             }, Executor { it.run() }).build()
         try {
             val dao = db.library()
@@ -39,13 +39,13 @@ class SeriesQueryTest {
                     ).use { cursor ->
                         buildList { while (cursor.moveToNext()) add(cursor.getString(3)) }.joinToString("\n")
                     }
-                    assertTrue(plan, plan.contains("index_items_parent"))
-                    assertFalse(plan, Regex("\\bSCAN items\\b").containsMatchIn(plan))
-                    // IN () is constant false: some SQLite versions print a dead SCAN s
-                    // branch for the empty hidden list. Nonempty lists must probe the PK.
+                    assertTrue(plan, Regex("\\bSEARCH (?:TABLE )?i USING INDEX index_items_parent\\w*\\b").containsMatchIn(plan))
+                    assertFalse(plan, Regex("\\bSCAN (?:TABLE )?items(?:\\s|$)").containsMatchIn(plan))
+                    // IN () is constant false. Nonempty hidden lists must probe the
+                    // parent by logical ID through the active view's physical items alias i.
                     if (hidden.isNotEmpty()) {
-                        assertTrue(plan, plan.contains("SEARCH s USING INDEX sqlite_autoindex_items_1"))
-                        assertFalse(plan, Regex("\\bSCAN s\\b").containsMatchIn(plan))
+                        assertTrue(plan, Regex("\\bSEARCH (?:TABLE )?i USING INDEX index_items_id_catalogGeneration\\b").containsMatchIn(plan))
+                        assertFalse(plan, Regex("\\bSCAN (?:TABLE )?(?:i|s)(?:\\s|$)").containsMatchIn(plan))
                     }
                 }
             }

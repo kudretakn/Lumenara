@@ -17,6 +17,7 @@ import dev.lumenara.data.Preferences
 import dev.lumenara.data.Repository
 import dev.lumenara.data.SourceSpec
 import dev.lumenara.data.StartupCoordinator
+import dev.lumenara.data.Wp23GenerationProbe
 import java.io.File
 import java.lang.reflect.InvocationTargetException
 import java.lang.reflect.Method
@@ -81,6 +82,7 @@ class RecoveryProbe : Service() {
     override fun onBind(intent: Intent) = messenger.binder
 
     override fun onDestroy() {
+        Wp23GenerationProbe.observer = null
         parked.countDown()
         work.cancel()
         super.onDestroy()
@@ -97,6 +99,7 @@ class RecoveryProbe : Service() {
                 val spec = SourceSpec(endpoint, true)
                 File(fixture.filesDir, "wp11-spec.sha256").writeBytes(specDigest(spec))
                 repo.add("Test · WP11", spec)
+                File(fixture.filesDir, "wp23-generation").writeText(catalogGeneration().toString())
                 // Non-sensitive fixture identity, retained across kills and source re-creation.
                 File(fixture.filesDir, "wp11-source.id").writeText(sourceId())
                 setState(new = true)
@@ -112,6 +115,7 @@ class RecoveryProbe : Service() {
                 journalReady = false
                 reply = target
                 boundary = request.getString("boundary") ?: error("WP11 boundary missing")
+                Wp23GenerationProbe.observer = ::hit
                 when (request.getString("operation")) {
                     "restore" -> {
                         val preview = repo.previewBackup(File(fixture.filesDir, "wp11-backup").readBytes(), password())
@@ -147,6 +151,11 @@ class RecoveryProbe : Service() {
                 val sameSource = operation == "restore" || (operation == "delete" && !committed)
                 invariant((sourceId() == originalSourceId()) == sameSource, "source-identity")
                 verifyState(new = operation == "restore" && committed)
+                if (operation == "restore") {
+                    val original = File(fixture.filesDir, "wp23-generation").readText().toLong()
+                    val current = catalogGeneration()
+                    invariant(if (committed) current > original else current == original, "generation-decision")
+                }
                 verifyHealthy()
                 send(target, "verified")
             }
@@ -298,6 +307,14 @@ class RecoveryProbe : Service() {
         invariant(!prefs().text("secret_wp11").first().contains("wp11-"), "secret-encrypted")
     }
 
+    private fun catalogGeneration(): Long {
+        val helper = checkNotNull(database).javaClass.getMethod("getOpenHelper").invoke(database)
+        val sql = helper.javaClass.getMethod("getWritableDatabase").invoke(helper)
+        val cursor = sql.javaClass.getMethod("query", String::class.java)
+            .invoke(sql, "SELECT generation FROM catalog_heads LIMIT 1") as Cursor
+        return cursor.use { check(it.moveToFirst()); it.getLong(0) }
+    }
+
     private fun verifyHealthy() {
         val helper = checkNotNull(database).javaClass.getMethod("getOpenHelper").invoke(database)
         val db = helper.javaClass.getMethod("getWritableDatabase").invoke(helper)
@@ -305,6 +322,12 @@ class RecoveryProbe : Service() {
         query("PRAGMA journal_mode").use { invariant(it.moveToFirst() && it.getString(0) == "wal", "wal") }
         query("PRAGMA foreign_key_check").use { invariant(!it.moveToFirst(), "foreign-keys") }
         query("PRAGMA integrity_check").use { invariant(it.moveToFirst() && it.getString(0) == "ok", "integrity") }
+        query("SELECT COUNT(*) FROM wp23_active_items i LEFT JOIN content_identity c ON c.id=i.id WHERE c.id IS NULL OR c.source!=i.source").use {
+            invariant(it.moveToFirst() && it.getInt(0) == 0, "generation-identities")
+        }
+        query("SELECT COUNT(*) FROM catalog_generations").use {
+            invariant(it.moveToFirst() && it.getInt(0) == 0, "generation-recovery")
+        }
         query("SELECT COUNT(*) FROM restore_pending").use { invariant(it.moveToFirst() && it.getInt(0) == 0, "journal-cleared") }
     }
 

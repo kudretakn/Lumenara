@@ -65,6 +65,7 @@ class Repository private constructor(private val context: Context, private val d
             StartupPerf.measureSync("startup_spool_cleanup") { EncryptedSpool.cleanup(context.cacheDir) }
             StartupPerf.measure("startup_room_open") { db.openHelper.writableDatabase }
             StartupPerf.measure("startup_room_recovery") { restoreTransaction.recover() }
+            wp23RecoverGenerations(context, db)
         } catch (error: Throwable) {
             catalogScope.cancel()
             liveScope.cancel()
@@ -425,7 +426,8 @@ class Repository private constructor(private val context: Context, private val d
         }
 
     suspend fun updateMark(id: String, transform: (Mark) -> Mark) = db.withTransaction {
-        val item = library.item(id) ?: return@withTransaction
+        val target = library.redirectedId(id) ?: id
+        val item = library.item(target) ?: library.wp23RetiredItem(target) ?: return@withTransaction
         val siblings = if (item.kind == "EPISODE") {
             val number = item.seriesEpisode()
             allVersions(item).flatMap { library.episodeSnapshot(it.id) }.filter {
@@ -433,7 +435,7 @@ class Repository private constructor(private val context: Context, private val d
             }
         } else if (item.kind in listOf("MOVIE", "SERIES")) allVersions(item) else listOf(item)
         val existing = siblings.mapNotNull { library.mark(it.id) }
-        val shared = library.mark(id) ?: existing.maxByOrNull { it.updated }?.copy(id = id) ?: Mark(id)
+        val shared = library.mark(item.id) ?: existing.maxByOrNull { it.updated }?.copy(id = item.id) ?: Mark(item.id)
         val result = transform(shared)
         (siblings + item).distinctBy { it.id }.forEach { library.save(result.copy(id = it.id)) }
     }

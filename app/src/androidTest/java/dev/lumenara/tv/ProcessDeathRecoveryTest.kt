@@ -8,23 +8,30 @@ class ProcessDeathRecoveryTest {
     @Test fun sourceRemovalPreservesRecoverableUserStateAtEveryBoundary() = matrix("delete")
     @Test fun sourceReadditionPreservesRecoverableUserStateAtEveryBoundary() = matrix("add")
 
-    private fun matrix(operation: String) {
+    @Test fun generationPublicationIsAtomicAtEveryBoundary() {
+        matrix("restore", listOf("generation-prepared", "generation-loading", "generation-ready",
+            "generation-before-publish", "generation-pointer", "generation-published", "generation-cleanup"))
+    }
+
+    private fun matrix(operation: String, boundaries: List<String> = listOf("before_undo", "after_undo",
+        "after_checkpoint", "after_settings", "before_commit", "after_commit")) {
         wp11Server().use { server ->
             val endpoint = server.url("/list?fixture=wp11-private").toString()
-            for (boundary in listOf("before_undo", "after_undo", "after_checkpoint", "after_settings", "before_commit", "after_commit")) {
+            for (boundary in boundaries) {
+                val committed = boundary in setOf("after_commit", "generation-published", "generation-cleanup")
                 Wp11RecoveryClient().use { client ->
                     client.command("seed", operation, endpoint, boundary, expected = "seeded")
                     client.command("mutate", operation, endpoint, boundary, expected = "paused")
                     client.killAndAwaitDeath()
                 }
                 Wp11RecoveryClient().use { reopened ->
-                    reopened.command("verify", operation, endpoint, boundary, committed = boundary == "after_commit", expected = "verified")
+                    reopened.command("verify", operation, endpoint, boundary, committed = committed, expected = "verified")
                     reopened.killAndAwaitDeath()
                 }
                 // Recovery is idempotent; the first restart must not consume or duplicate user state.
                 Wp11RecoveryClient().use { again ->
                     again.command("upgrade", operation, boundary = boundary,
-                        committed = operation == "restore" && boundary == "after_commit", expected = "verified")
+                        committed = operation == "restore" && committed, expected = "verified")
                 }
             }
         }

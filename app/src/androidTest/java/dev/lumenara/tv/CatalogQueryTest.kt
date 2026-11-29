@@ -21,7 +21,7 @@ import org.junit.Assert.*
 import org.junit.Test
 
 class CatalogQueryTest {
-    @Test fun preparedTotalsMatchTheOriginalGridForVisibilityRatingsVersionsSourcesAndLegacy() = runBlocking {
+    @Test fun preparedTotalsMatchTheOriginalGridForVisibilityRatingsVersionsSourcesAndLegacy(): Unit = runBlocking {
         val context = InstrumentationRegistry.getInstrumentation().targetContext
         val db = Room.inMemoryDatabaseBuilder(context, LibraryDb::class.java).build()
         try {
@@ -68,7 +68,7 @@ class CatalogQueryTest {
         } finally { db.close() }
     }
 
-    @Test fun preparedTotalsUseWholeProductionAndCategoryCountsWithoutDoubleCountingVersions() = runBlocking {
+    @Test fun preparedTotalsUseWholeProductionAndCategoryCountsWithoutDoubleCountingVersions(): Unit = runBlocking {
         val captured = AtomicReference<Pair<String, List<Any?>>>()
         val context = InstrumentationRegistry.getInstrumentation().targetContext
         val db = Room.inMemoryDatabaseBuilder(context, LibraryDb::class.java)
@@ -84,10 +84,10 @@ class CatalogQueryTest {
             prepareTestCatalog(db)
             assertEquals(3, dao.categoryCounts("MOVIE", "a").first().sumOf { it.count })
             assertEquals(2, dao.browseTotal("a", "MOVIE", "", "", "").first())
-            assertTrue(checkNotNull(captured.get()).first.contains("THEN (SELECT COALESCE(SUM(count),0) FROM catalog_stats"))
+            assertTrue(checkNotNull(captured.get()).first.contains("THEN (SELECT COALESCE(SUM(count),0) FROM wp23_active_stats"))
             val whole = checkNotNull(captured.get())
             assertEquals(2, dao.browseTotal("a", "MOVIE", "Film", "", "").first())
-            assertTrue(checkNotNull(captured.get()).first.contains("THEN (SELECT COALESCE(SUM(count),0) FROM category_counts"))
+            assertTrue(checkNotNull(captured.get()).first.contains("THEN (SELECT COALESCE(SUM(count),0) FROM wp23_active_categories"))
             assertEquals(2, dao.browseTotal("a", "MOVIE", "", "", "", hidden = listOf("Adult")).first())
             // Arbitrary hidden categories have no matching whole-catalog prepared policy.
             assertEquals(1, dao.browseTotal("a", "MOVIE", "", "", "", hidden = listOf("Film")).first())
@@ -99,7 +99,7 @@ class CatalogQueryTest {
         } finally { db.close() }
     }
 
-    @Test fun marksDoNotRerunOrdinaryTotalsButStillRefreshMarkedTotals() = runBlocking {
+    @Test fun marksDoNotRerunOrdinaryTotalsButStillRefreshMarkedTotals(): Unit = runBlocking {
         val ordinaryQueries = AtomicInteger()
         val context = InstrumentationRegistry.getInstrumentation().targetContext
         val db = Room.inMemoryDatabaseBuilder(context, LibraryDb::class.java)
@@ -155,7 +155,7 @@ class CatalogQueryTest {
         }
     }
 
-    @Test fun xtreamMovieCategoryAndAllReturnOneCardWithEveryStreamAvailable() = runBlocking {
+    @Test fun xtreamMovieCategoryAndAllReturnOneCardWithEveryStreamAvailable(): Unit = runBlocking {
         val context = InstrumentationRegistry.getInstrumentation().targetContext
         val db = Room.inMemoryDatabaseBuilder(context, LibraryDb::class.java).build()
         try {
@@ -200,7 +200,7 @@ class CatalogQueryTest {
         Item(id, source, title, category, kind, "", "sealed", title.lowercase(), 1, "poster",
             year = year, genre = "Dram", language = language, rating = "8.0")
 
-    @Test fun filtersChooseTheBestEligibleVersionAndCountsMatchEachCategory() = runBlocking {
+    @Test fun filtersChooseTheBestEligibleVersionAndCountsMatchEachCategory(): Unit = runBlocking {
         val context = InstrumentationRegistry.getInstrumentation().targetContext
         val db = Room.inMemoryDatabaseBuilder(context, LibraryDb::class.java).build()
         try {
@@ -246,7 +246,7 @@ class CatalogQueryTest {
         } finally { db.close() }
     }
 
-    @Test fun seriesHistoryOnAnotherVersionSurvivesRepresentativeSelection() = runBlocking {
+    @Test fun seriesHistoryOnAnotherVersionSurvivesRepresentativeSelection(): Unit = runBlocking {
         val context = InstrumentationRegistry.getInstrumentation().targetContext
         val db = Room.inMemoryDatabaseBuilder(context, LibraryDb::class.java).build()
         try {
@@ -268,7 +268,7 @@ class CatalogQueryTest {
         } finally { db.close() }
     }
 
-    @Test fun refreshReassignsTheWinnerAfterPruningAndKeepsExistingMarks() = runBlocking {
+    @Test fun refreshReassignsTheWinnerAfterPruningAndKeepsExistingMarks(): Unit = runBlocking {
         val context = InstrumentationRegistry.getInstrumentation().targetContext
         val db = Room.inMemoryDatabaseBuilder(context, LibraryDb::class.java).build()
         try {
@@ -292,7 +292,7 @@ class CatalogQueryTest {
         } finally { db.close() }
     }
 
-    @Test fun zeroRatingThresholdStillFallsBackToAnEligibleVersion() = runBlocking {
+    @Test fun zeroRatingThresholdStillFallsBackToAnEligibleVersion(): Unit = runBlocking {
         val context = InstrumentationRegistry.getInstrumentation().targetContext
         val db = Room.inMemoryDatabaseBuilder(context, LibraryDb::class.java).build()
         try {
@@ -308,7 +308,7 @@ class CatalogQueryTest {
         } finally { db.close() }
     }
 
-    @Test fun completedOrUnplayedMovieVersionsDoNotReplaceResumableHistory() = runBlocking {
+    @Test fun completedOrUnplayedMovieVersionsDoNotReplaceResumableHistory(): Unit = runBlocking {
         val context = InstrumentationRegistry.getInstrumentation().targetContext
         val db = Room.inMemoryDatabaseBuilder(context, LibraryDb::class.java).build()
         try {
@@ -328,7 +328,7 @@ class CatalogQueryTest {
         } finally { db.close() }
     }
 
-    @Test fun mixedSearchKeepsSortingLimitsAndLiveDedupSeparateFromProductions() = runBlocking {
+    @Test fun mixedSearchKeepsSortingLimitsAndLiveDedupSeparateFromProductions(): Unit = runBlocking {
         val context = InstrumentationRegistry.getInstrumentation().targetContext
         val db = Room.inMemoryDatabaseBuilder(context, LibraryDb::class.java).build()
         try {
@@ -353,7 +353,7 @@ class CatalogQueryTest {
         } finally { db.close() }
     }
 
-    @Test fun onlyMultiSourceLiveBrowsingDeduplicatesProviderChannelIds() = runBlocking {
+    @Test fun onlyMultiSourceLiveBrowsingDeduplicatesProviderChannelIds(): Unit = runBlocking {
         val context = InstrumentationRegistry.getInstrumentation().targetContext
         val db = Room.inMemoryDatabaseBuilder(context, LibraryDb::class.java).build()
         try {
@@ -373,12 +373,13 @@ class CatalogQueryTest {
         } finally { db.close() }
     }
 
-    @Test fun titleGridUsesStreamingIndexesWithAndWithoutCategoryAndHiddenFilters() = runBlocking {
+    @Test fun titleGridUsesStreamingIndexesWithAndWithoutCategoryAndHiddenFilters(): Unit = runBlocking {
         val context = InstrumentationRegistry.getInstrumentation().targetContext
         val captured = AtomicReference<Pair<String, List<Any?>>>()
         val db = Room.inMemoryDatabaseBuilder(context, LibraryDb::class.java)
             .setQueryCallback({ sql, args ->
-                if (sql.trimStart().startsWith("SELECT i.* FROM items i")) captured.set(sql to args.toList())
+                if ((sql.trimStart().startsWith("SELECT i.* FROM wp23_active_items i") ||
+                    sql.trimStart().startsWith("SELECT i.* FROM (SELECT i.*,i.catalogOrder AS rowid FROM items i INDEXED BY "))) captured.set(sql to args.toList())
             }, Executor { it.run() }).build()
         try {
             val dao = db.library()
@@ -396,7 +397,10 @@ class CatalogQueryTest {
                         buildList { while (cursor.moveToNext()) add(cursor.getString(3)) }.joinToString("\n")
                     }
                     assertTrue(plan, plan.contains("USING INDEX index_items_"))
-                    if (category.isNotEmpty() || hidden.isNotEmpty()) assertTrue(plan, plan.contains("index_items_versionKey"))
+                    if (category.isNotEmpty() || hidden.isNotEmpty()) assertTrue(plan,
+                        Regex("SEARCH (?:TABLE )?\\w+ USING INDEX index_items_versionKey \\(versionKey=\\?\\)")
+                            .containsMatchIn(plan))
+                    assertFalse(plan, Regex("\\bSCAN (?:TABLE )?(?:items|i|v)(?:\\s|$)").containsMatchIn(plan))
                     // A right-part sort of equal-title IDs is fine; a whole-catalog title sort is not.
                     assertFalse(plan, plan.contains("USE TEMP B-TREE FOR ORDER BY"))
                     assertFalse(plan, plan.contains("FOR GROUP BY"))
@@ -405,15 +409,16 @@ class CatalogQueryTest {
         } finally { db.close() }
     }
 
-    @Test fun allSourceCountsCategoriesAndSmallCategoryGridsUseCategoryIndexes() = runBlocking {
+    @Test fun allSourceCountsCategoriesAndSmallCategoryGridsUseCategoryIndexes(): Unit = runBlocking {
         val context = InstrumentationRegistry.getInstrumentation().targetContext
         val captured = AtomicReference<Pair<String, List<Any?>>>()
         val db = Room.inMemoryDatabaseBuilder(context, LibraryDb::class.java)
             .setQueryCallback({ sql, args ->
-                if (sql.contains("FROM category_counts") || sql.trimStart().startsWith("SELECT i.kind,i.category,") ||
+                if (sql.contains("FROM wp23_active_categories") || sql.trimStart().startsWith("SELECT i.kind,i.category,") ||
                     sql.trimStart().startsWith("SELECT i.category,") ||
                     sql.trimStart().startsWith("SELECT DISTINCT i.category") ||
-                    sql.trimStart().startsWith("SELECT i.* FROM items i")) captured.set(sql to args.toList())
+                    (sql.trimStart().startsWith("SELECT i.* FROM wp23_active_items i") ||
+                    sql.trimStart().startsWith("SELECT i.* FROM (SELECT i.*,i.catalogOrder AS rowid FROM items i INDEXED BY "))) captured.set(sql to args.toList())
             }, Executor { it.run() }).build()
         try {
             val dao = db.library()
@@ -434,8 +439,8 @@ class CatalogQueryTest {
                 ).use { cursor ->
                     buildList { while (cursor.moveToNext()) add(cursor.getString(3)) }.joinToString("\n")
                 }
-                if (sql.contains("FROM category_counts")) {
-                    assertFalse(sql, sql.contains("FROM items"))
+                if (sql.contains("FROM wp23_active_categories")) {
+                    assertFalse(sql, sql.contains("FROM items") || sql.contains("FROM wp23_active_items"))
                     assertTrue(plan, plan.contains("category_counts"))
                 } else {
                     assertTrue(plan, plan.contains("index_items_"))
@@ -465,12 +470,12 @@ class CatalogQueryTest {
         } finally { db.close() }
     }
 
-    @Test fun visibilityNamesOnlyReadLiveMovieAndSeriesWithoutVersionCounting() = runBlocking {
+    @Test fun visibilityNamesOnlyReadLiveMovieAndSeriesWithoutVersionCounting(): Unit = runBlocking {
         val context = InstrumentationRegistry.getInstrumentation().targetContext
         val captured = AtomicReference<Pair<String, List<Any?>>>()
         val db = Room.inMemoryDatabaseBuilder(context, LibraryDb::class.java)
             .setQueryCallback({ sql, args ->
-                if (sql.trimStart().startsWith("SELECT DISTINCT category FROM category_counts")) captured.set(sql to args.toList())
+                if (sql.trimStart().startsWith("SELECT DISTINCT category FROM wp23_active_categories")) captured.set(sql to args.toList())
             }, Executor { it.run() }).build()
         try {
             val dao = db.library()

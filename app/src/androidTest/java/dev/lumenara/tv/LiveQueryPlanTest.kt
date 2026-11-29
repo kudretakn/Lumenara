@@ -16,7 +16,7 @@ import org.junit.Assert.*
 import org.junit.Test
 
 class LiveQueryPlanTest {
-    @Test fun favouritePagesObserveMarksWithoutNeedingAnItemWrite() = runBlocking {
+    @Test fun favouritePagesObserveMarksWithoutNeedingAnItemWrite(): Unit = runBlocking {
         val context = InstrumentationRegistry.getInstrumentation().targetContext
         val db = Room.inMemoryDatabaseBuilder(context, LibraryDb::class.java).build()
         try {
@@ -39,12 +39,12 @@ class LiveQueryPlanTest {
         } finally { db.close() }
     }
 
-    @Test fun liveFiltersSeekBothWaysUseIndexesAndOpenInThreeStatements() = runBlocking {
+    @Test fun liveFiltersSeekBothWaysUseIndexesAndOpenInThreeStatements(): Unit = runBlocking {
         val queries = CopyOnWriteArrayList<Pair<String, List<Any?>>>()
         val context = InstrumentationRegistry.getInstrumentation().targetContext
         val db = Room.inMemoryDatabaseBuilder(context, LibraryDb::class.java)
             .setQueryCallback({ sql, args ->
-                if (sql.startsWith("SELECT") && sql.contains("FROM items")) queries += sql to args.toList()
+                if (sql.startsWith("SELECT") && (sql.contains("FROM wp23_active_items") || sql.contains("FROM items i INDEXED BY "))) queries += sql to args.toList()
             }, Executor { it.run() }).build()
         try {
             val dao = db.library()

@@ -47,6 +47,9 @@ internal class CatalogImporter(
         prepareImportChanged(source, spec, token, xtream, snapshot, downloaded, carryPreferences, progress).use { prepared ->
             if (carryPreferences && prepared.needsJournal) restoreTransaction.run { prepared.commit() }
             else db.withTransaction { prepared.commit() }
+            Wp23GenerationProbe.hit("generation-published")
+            prepared.finish()
+            wp23CollectGenerations(db)
             val matches = prepared.matches
             android.util.Log.i("LumenaraPerf", "history_carry_over matched=${matches.ids.size} ambiguous=${matches.ambiguous} unmatched=${matches.unmatched}")
         }
@@ -58,6 +61,7 @@ internal class CatalogImporter(
         // Each prepared source owns its stage until the single restore commit finishes.
         val stageDirectory = wp12StageDirectory(context.cacheDir)
         val staged = CatalogStage(stageDirectory, source.id, token, spool)
+        var generationStage: Wp23CatalogStage? = null
         try {
             val job = currentCoroutineContext()
             val carryStart = android.os.SystemClock.elapsedRealtime()
@@ -153,20 +157,29 @@ internal class CatalogImporter(
             // Xtream episodes are lazy, so absence from its top-level catalog proves nothing.
             val playlistEpisodes = if (spec.user.isEmpty())
                 old.filter { it.kind == "EPISODE" }.map { it.id }.toSet() else emptySet()
+            val removedPlaylistEpisodes = playlistEpisodes - incomingIds - matches.ids.keys
             StartupPerf.elapsed("refresh_history_carry_over", carryStart)
-            val commit: suspend () -> Unit = {
-                // A full import supplies current assignments; staged snapshots must not
-                // overwrite refreshed metadata in a later migration batch.
-                db.versionBackfill().discardSource(source.id)
-                library.save(source)
+            val staging = Wp23CatalogStage.create(context, db, source)
+            generationStage = staging
+            val work = staging.database.library()
+            val preferenceReferences = preferences.carryReferences(old)
+            val excluded = context.getSharedPreferences("watch_next_state", Context.MODE_PRIVATE)
+                .getStringSet("excluded", emptySet()).orEmpty().toSet()
+            val orphanReferences = recovering.flatMap { it.pendingIds() }.toSet()
+            // Explicitly prepared parents can keep the same URL. Preserve their unresolved
+            // local history and ambiguity peers before pruning stale episode locators.
+            val pendingEpisodes = if (preparedEpisodeParents.isEmpty()) null else orphanHistory(
+                source.id, "", token, previousRows, emptyList(), emptyList(),
+                library.carryProtectedIds(source.id).toSet() + preferenceReferences + excluded)
+            staging.database.withTransaction {
                 var imported = 0
                 progress?.report("İçe aktarılıyor · 0 / ${importCount(incoming.size)}")
                 staged.read { batch ->
                     job.ensureActive()
                     // Keep late metadata matches on unchanged streams, even if Android evicted
                     // their JSON cache before this provider refresh.
-                    val previous = library.importedVersionSeeds(batch.map { it.id }).associateBy { it.id }
-                    library.writeBatch(batch.map { row ->
+                    val previous = work.importedVersionSeeds(batch.map { it.id }).associateBy { it.id }
+                    work.writeBatch(batch.map { row ->
                         val old = previous[row.id]
                         val retained = if (row.tmdbId().isEmpty() && old != null &&
                             (row.title == old.title && row.year == old.year ||
@@ -184,15 +197,35 @@ internal class CatalogImporter(
                     imported += batch.size
                     progress?.report("İçe aktarılıyor · ${importCount(imported)} / ${importCount(incoming.size)}")
                 }
-                val preferenceReferences = preferences.carryReferences(old)
-                val excluded = context.getSharedPreferences("watch_next_state", Context.MODE_PRIVATE)
-                    .getStringSet("excluded", emptySet()).orEmpty().toSet()
-                val orphanReferences = recovering.flatMap { it.pendingIds() }.toSet()
-                // Explicitly prepared parents can keep the same URL. Preserve their unresolved
-                // local history and ambiguity peers before pruning stale episode locators.
-                val pendingEpisodes = if (preparedEpisodeParents.isEmpty()) null else orphanHistory(
-                    source.id, "", token, previousRows, emptyList(), emptyList(),
-                    library.carryProtectedIds(source.id).toSet() + preferenceReferences + excluded)
+                // Keep other unresolved user records for a future/manual retry, including
+                // lazy episode parents, rather than guessing or cascading their removal.
+                val protected = (library.carryProtectedIds(source.id) + preferenceReferences)
+                    .filter { it !in matches.ids && it !in incomingIds && it !in playlistEpisodes }.toMutableSet()
+                pendingEpisodes?.let { pending ->
+                    val parents = previousRows.associate { it.id to it.parent }
+                    protected += wp03UnresolvedEpisodeIds(pending, incomingIds, matches.ids.keys)
+                        .filter { parents[it] in preparedEpisodeParents }
+                }
+                old.filter { it.id in protected && it.parent.isNotBlank() }.forEach { protected += it.parent }
+                protected.removeAll(incomingIds)
+                protected.toList().chunked(900).forEach { work.retainCarryRows(it, token) }
+                if (spec.user.isEmpty()) work.prunePlaylist(source.id, token)
+                else {
+                    for (parent in preparedEpisodeParents) work.pruneEpisodes(parent, token)
+                    work.prune(source.id, token)
+                }
+                work.orphans(source.id)
+                protected.toList().chunked(900).forEach { work.isolateCarryRows(it, token - 1) }
+                progress?.report("Katalog düzenleniyor…")
+                Wp22Incremental(staging.database).prepare(source.id, bodyChanged = true, generation = token)
+                staging.database.versionBackfill().save(VersionBackfillState(phase = "done"))
+            }
+            val preferenceRows = if (carryPreferences && matches.ids.isNotEmpty()) work.carryRows(source.id) else emptyList()
+            val preparedCount = work.count(source.id)
+            staging.load()
+            val commit: suspend () -> Unit = {
+                // Read marks NOW, after staging, so concurrent playback is never overwritten
+                // by a preparation-time snapshot. The target identities are already durable.
                 carryRoomState(db, matches.ids, preferenceReferences + excluded + orphanReferences)
                 // Preserve the duration seed previously supplied by forced restore expansion.
                 for ((id, duration) in restoreEpisodeDurations) {
@@ -214,30 +247,13 @@ internal class CatalogImporter(
                             library.redirect(redirect.copy(newId = target))
                     }
                 }
-                // Keep other unresolved user records for a future/manual retry, including
-                // lazy episode parents, rather than guessing or cascading their removal.
-                val protected = (library.carryProtectedIds(source.id) + preferenceReferences)
-                    .filter { it !in matches.ids && it !in incomingIds && it !in playlistEpisodes }.toMutableSet()
-                pendingEpisodes?.let { pending ->
-                    val parents = previousRows.associate { it.id to it.parent }
-                    protected += wp03UnresolvedEpisodeIds(pending, incomingIds, matches.ids.keys)
-                        .filter { parents[it] in preparedEpisodeParents }
-                }
-                old.filter { it.id in protected && it.parent.isNotBlank() }.forEach { protected += it.parent }
-                protected.removeAll(incomingIds)
-                protected.toList().chunked(900).forEach { library.retainCarryRows(it, token) }
-                if (spec.user.isEmpty()) library.prunePlaylist(source.id, token)
-                else {
-                    for (parent in preparedEpisodeParents) library.pruneEpisodes(parent, token)
-                    library.prune(source.id, token)
-                }
-                library.orphans(source.id)
-                protected.toList().chunked(900).forEach { library.isolateCarryRows(it, token - 1) }
-                progress?.report("Katalog düzenleniyor…")
-                prepareCatalog(source.id, token)
+                val lateRows = wp23RetainLateState(db, source.id, staging.generation,
+                    matches.ids.keys + playlistEpisodes)
+                staging.publish(source.copy(refreshed = token, count = preparedCount + lateRows), removedPlaylistEpisodes)
+                wp23ShareVersionMarks(db, source.id)
                 if (carryPreferences && pendingRestores.isNotEmpty()) retryPending(source.id, spec, incoming)
                 if (carryPreferences && matches.ids.isNotEmpty()) {
-                    val current = library.carryRows(source.id)
+                    val current = preferenceRows
                     val subtitleKeys = preferences.carryItems(matches.ids, carryPreferenceIdentities(old, current, matches.ids),
                         old.filter { it.id in matches.ids }.associate { it.source to source.id })
                     subtitles.cache.carryKeys(subtitleKeys)
@@ -247,13 +263,14 @@ internal class CatalogImporter(
                         pendingOrphanHistory(it, orphanMatches.ids.keys)
                     })
                 job.ensureActive()
-                library.save(source.copy(refreshed = token, count = library.count(source.id)))
             }
-            return Wp12PreparedCatalog(incoming, matches, matches.ids.isNotEmpty() || recovering.isNotEmpty() || pendingRestores.isNotEmpty(), commit) {
+            return Wp12PreparedCatalog(incoming, matches, matches.ids.isNotEmpty() || recovering.isNotEmpty() || pendingRestores.isNotEmpty(), commit, staging::finish) {
+                generationStage?.close()
                 staged.close()
                 stageDirectory.deleteRecursively()
             }
         } catch (failure: Throwable) {
+            generationStage?.close()
             staged.close()
             stageDirectory.deleteRecursively()
             throw failure
@@ -278,9 +295,26 @@ internal class CatalogImporter(
         }
     }
 
-    /** Same digest and computation version consult only the durable metadata queue. */
-    suspend fun prepareCatalog(source: String, generation: Long = -1) {
-        Wp22Incremental(db).prepare(source, bodyChanged = generation >= 0, generation = generation)
+    /** Even upgrade/metadata recomputation of an unchanged body uses a private writer. */
+    suspend fun prepareUnchanged(source: Source, token: Long) {
+        val needsWork = library.wp22State(source.id)?.version != WP22_COMPUTATION_VERSION ||
+            db.derived().state(source.id)?.phase != "done" || library.wp22HasDirty(source.id)
+        if (!needsWork) {
+            library.save(source.copy(refreshed = token))
+            return
+        }
+        Wp23CatalogStage.create(context, db, source).use { stage ->
+            Wp22Incremental(stage.database).prepare(source.id, bodyChanged = false)
+            stage.database.versionBackfill().save(VersionBackfillState(phase = "done"))
+            stage.load()
+            db.withTransaction {
+                val retained = wp23RetainLateState(db, source.id, stage.generation, emptySet())
+                stage.publish(source.copy(refreshed = token, count = source.count + retained))
+                wp23ShareVersionMarks(db, source.id)
+            }
+            Wp23GenerationProbe.hit("generation-published")
+        }
+        wp23CollectGenerations(db)
     }
 
     private fun item(source: String, token: Long, entry: Listing) =
@@ -387,43 +421,55 @@ internal class CatalogImporter(
                         }
                     }
                     val matches = wp03EpisodeMatches(parent, oldRows, incoming)
-                    val commit: suspend () -> Unit = {
-                        stage.read { batch ->
-                            job.ensureActive()
-                            library.writeBatch(batch.filter { it.kind == "EPISODE" })
+                    val preferenceReferences = preferences.carryReferences(oldRows)
+                    val excluded = context.getSharedPreferences("watch_next_state", Context.MODE_PRIVATE)
+                        .getStringSet("excluded", emptySet()).orEmpty().toSet()
+                    val references = preferenceReferences + excluded + library.redirects().map { it.newId }
+                    val pending = orphanHistory(source.id, "", token, oldRows, emptyList(), emptyList(),
+                        library.carryProtectedIds(source.id).toSet() + references)
+                    Wp23CatalogStage.create(context, db, source).use { snapshot ->
+                        val work = snapshot.database.library()
+                        snapshot.database.withTransaction {
+                            stage.read { batch ->
+                                job.ensureActive()
+                                work.writeBatch(batch.filter { it.kind == "EPISODE" })
+                            }
+                            wp03UnresolvedEpisodeIds(pending, seen, matches.ids.keys)
+                                .chunked(900).forEach { work.retainCarryRows(it, token) }
+                            work.pruneEpisodes(series.id, token)
+                            Wp22Incremental(snapshot.database).prepare(source.id, bodyChanged = false)
+                            snapshot.database.versionBackfill().save(VersionBackfillState(phase = "done"))
                         }
-                        val preferenceReferences = preferences.carryReferences(oldRows)
-                        val excluded = context.getSharedPreferences("watch_next_state", Context.MODE_PRIVATE)
-                            .getStringSet("excluded", emptySet()).orEmpty().toSet()
-                        val references = preferenceReferences + excluded + library.redirects().map { it.newId }
-                        val pending = orphanHistory(source.id, "", token, oldRows, emptyList(), emptyList(),
-                            library.carryProtectedIds(source.id).toSet() + references)
-                        carryRoomState(db, matches.ids, references)
-                        val siblings = if (incoming.isEmpty()) emptyList() else reader.allVersions(series)
-                            .filter { it.id != series.id }.flatMap { library.wp22EpisodeCarry(it.id) }
-                        val marks = (incoming.asSequence().map { it.id } + siblings.asSequence().map { it.id })
-                            .distinct().toList().chunked(900).flatMap { library.marksByIds(it) }.associateBy { it.id }
-                        val shared = wp03SiblingMarks(incoming, siblings, marks)
-                        incoming.forEach { episode ->
-                            val existing = marks[episode.id]
-                            var mark = shared[episode.id]?.let { mergeCarryMark(it, existing, episode.id) }
-                                ?: existing ?: Mark(episode.id)
-                            val duration = durations[episode.id] ?: 0
-                            if (mark.duration <= 0 && duration > 0) mark = mark.copy(duration = duration)
-                            if (mark != existing && (existing != null || shared[episode.id] != null || mark.duration > 0))
-                                library.save(mark)
+                        snapshot.load()
+                        val commit: suspend () -> Unit = {
+                            carryRoomState(db, matches.ids, references)
+                            val siblings = if (incoming.isEmpty()) emptyList() else reader.allVersions(series)
+                                .filter { it.id != series.id }.flatMap { library.wp22EpisodeCarry(it.id) }
+                            val marks = (incoming.asSequence().map { it.id } + siblings.asSequence().map { it.id })
+                                .distinct().toList().chunked(900).flatMap { library.marksByIds(it) }.associateBy { it.id }
+                            val shared = wp03SiblingMarks(incoming, siblings, marks)
+                            incoming.forEach { episode ->
+                                val existing = marks[episode.id]
+                                var mark = shared[episode.id]?.let { mergeCarryMark(it, existing, episode.id) }
+                                    ?: existing ?: Mark(episode.id)
+                                val duration = durations[episode.id] ?: 0
+                                if (mark.duration <= 0 && duration > 0) mark = mark.copy(duration = duration)
+                                if (mark != existing && (existing != null || shared[episode.id] != null || mark.duration > 0))
+                                    library.save(mark)
+                            }
+                            wp23RetainLateState(db, source.id, snapshot.generation, matches.ids.keys)
+                            snapshot.publish(source)
+                            if (!force && matches.ids.isNotEmpty()) {
+                                val subtitleKeys = preferences.carryItems(matches.ids,
+                                    carryPreferenceIdentities(oldRows, incoming + parent, matches.ids))
+                                subtitles.cache.carryKeys(subtitleKeys)
+                            }
                         }
-                        wp03UnresolvedEpisodeIds(pending, seen, matches.ids.keys)
-                            .chunked(900).forEach { library.retainCarryRows(it, token) }
-                        library.pruneEpisodes(series.id, token)
-                        if (!force && matches.ids.isNotEmpty()) {
-                            val subtitleKeys = preferences.carryItems(matches.ids,
-                                carryPreferenceIdentities(oldRows, incoming + parent, matches.ids))
-                            subtitles.cache.carryKeys(subtitleKeys)
-                        }
+                        if (!force && matches.ids.isNotEmpty()) restoreTransaction.run { commit() }
+                        else db.withTransaction { commit() }
+                        Wp23GenerationProbe.hit("generation-published")
                     }
-                    if (!force && matches.ids.isNotEmpty()) restoreTransaction.run { commit() }
-                    else db.withTransaction { commit() }
+                    wp23CollectGenerations(db)
                 }
             } finally { directory.deleteRecursively() }
             return library.episodeSnapshot(series.id)

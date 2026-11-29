@@ -75,11 +75,12 @@ internal class BackupService(
         val redirects = library.redirects()
         val selected = settings.filter { it.name.startsWith("version_") && it.value.startsWith("id:") }.map { it.value.removePrefix("id:") }
         val ids = (marks.map { it.id } + mappings.map { it.item } + recent + delays + selected + redirects.map { it.newId }).distinct()
-        val items = ids.mapNotNull { library.item(it) }.map { item ->
+        suspend fun savedItem(id: String) = library.item(id) ?: library.wp23RetiredItem(id)
+        val items = ids.mapNotNull { savedItem(it) }.map { item ->
             BackupItem(item.id, item.source, vault.decrypt(item.encryptedUrl),
-                library.item(item.parent)?.let { vault.decrypt(it.encryptedUrl) }.orEmpty(),
+                savedItem(item.parent)?.let { vault.decrypt(it.encryptedUrl) }.orEmpty(),
                 item.providerId, item.tvgName, item.tvgGroup, item.kind,
-                library.item(item.parent)?.providerId.orEmpty())
+                savedItem(item.parent)?.providerId.orEmpty())
         }
         val validItems = items.map { it.id }.toSet()
         val validSettings = settings.map {
@@ -151,9 +152,14 @@ internal class BackupService(
                 metadata.configure(data.tmdbToken)
                 preferences.saveWp12PendingRestore(data, sourceIds, data.items.map { it.id }.toSet() - itemIds.keys)
             })
+            // New sources now exist, so their source-backed computation caches can load
+            // without extending the atomic restore transaction or weakening their FKs.
+            for (catalog in prepared) catalog.finish()
         } finally {
             prepared.asReversed().forEach { it.close() }
         }
+        Wp23GenerationProbe.hit("generation-published")
+        wp23CollectGenerations(db)
         // Programme listings are a rebuildable cache, excluded from the backup. Refresh them
         // after the restore commits; guide failures are reported separately from restore failure.
         for (id in sourceIds.values.distinct()) {

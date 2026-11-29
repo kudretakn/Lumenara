@@ -1,6 +1,5 @@
 package dev.lumenara.data
 
-import androidx.room.withTransaction
 import dev.lumenara.catalog.contentKey
 import java.io.File
 import java.util.UUID
@@ -101,10 +100,7 @@ internal class ImportCoordinator(
             } else false
             if (!changed) {
                 progress?.report("Katalog düzenleniyor…")
-                db.withTransaction {
-                    catalogImporter.prepareCatalog(source.id)
-                    library.save(source.copy(refreshed = token))
-                }
+                catalogImporter.prepareUnchanged(source, token)
             }
             val providerLimit = catalog?.account?.optJSONObject("user_info")?.optInt("max_connections", 0) ?: 0
             // Restore publishes all settings in one edit, after every source has imported.

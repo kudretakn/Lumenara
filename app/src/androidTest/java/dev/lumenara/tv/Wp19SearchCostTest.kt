@@ -25,7 +25,8 @@ class Wp19SearchCostTest {
             val captured = AtomicReference<Pair<String, List<Any?>>>()
             val db = Room.databaseBuilder(context, LibraryDb::class.java, name)
                 .setQueryCallback({ sql, args ->
-                    if (sql.trimStart().startsWith("SELECT i.* FROM items i"))
+                    if ((sql.trimStart().startsWith("SELECT i.* FROM wp23_active_items i") ||
+                    sql.trimStart().startsWith("SELECT i.* FROM (SELECT i.*,i.catalogOrder AS rowid FROM items i INDEXED BY ")))
                         captured.set(sql to args.toList())
                 }, Executor { it.run() }).build()
             try {
@@ -36,7 +37,10 @@ class Wp19SearchCostTest {
                         "sealed", "film $index cafe istanbul 2024 ${if (index % 64 == 0) "needle" else "other"}", 1, "")
                 }
                 // Explicitly bypass indexing only to create a legacy fixture for backfill cost.
-                db.withTransaction { dao.wp19WriteItems(rows) }
+                db.withTransaction {
+                    dao.wp23Identities(rows.map { Wp23ContentIdentity(it.id, it.source) })
+                    dao.wp19WriteItems(rows.mapIndexed { index, row -> row.copy(catalogOrder = index + 1L) })
+                }
                 fun scalar(sql: String): Long = db.openHelper.readableDatabase.query(sql).use {
                     check(it.moveToFirst()); it.getLong(0)
                 }
@@ -70,7 +74,7 @@ class Wp19SearchCostTest {
                 db.openHelper.readableDatabase.query(SimpleSQLiteQuery("EXPLAIN QUERY PLAN $query", args.toTypedArray())).use {
                     while (it.moveToNext()) statements += it.getString(3)
                 }
-                assertTrue(statements.any { it.contains("sqlite_autoindex_items_1") && it.contains("SEARCH") })
+                assertTrue(statements.any { it.contains("index_items_id_catalogGeneration") && it.contains("SEARCH") })
                 assertTrue(statements.any { it.contains("wp19_search_grams") && it.contains("gram=?") })
                 // Above the capped posting budget, common short words keep the old streaming
                 // query and exact count. The fallback still returns only a twenty-row page.

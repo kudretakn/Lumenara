@@ -48,7 +48,7 @@ class Wp19SearchIndexTest {
             assertTrue(query.sql.contains("instr(v.search,?)>0"))
             assertTrue(query.sql.contains("i.category NOT IN (?)"))
             assertTrue(query.sql.contains("v.versionRank<i.versionRank"))
-            assertTrue(query.sql.contains("INDEXED BY sqlite_autoindex_items_1"))
+            assertTrue(query.sql.contains("INDEXED BY index_items_id_catalogGeneration"))
             assertTrue(query.sql.contains("WHERE gram=?"))
             assertFalse(query.sql.contains(filter.source))
             assertEquals(query.sql.count { it == '?' }, query.argCount)

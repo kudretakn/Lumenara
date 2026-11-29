@@ -17,7 +17,7 @@ class Wp19SearchIndexTest {
         val rating: Double = 0.0)
     private data class Result(val ids: List<String>, val count: Int, val kinds: List<String>, val index: Int?)
 
-    @Test fun indexedPagesCountsAndFocusEqualInstrAcrossVisibilityAndVersionFixtures() = runBlocking {
+    @Test fun indexedPagesCountsAndFocusEqualInstrAcrossVisibilityAndVersionFixtures(): Unit = runBlocking {
         withTimeout(60_000) {
             val context = InstrumentationRegistry.getInstrumentation().targetContext
             val db = Room.inMemoryDatabaseBuilder(context, LibraryDb::class.java).build()
@@ -92,18 +92,28 @@ class Wp19SearchIndexTest {
         }
     }
 
-    @Test fun backfillResumesOnDiskAndAllWritersRollbackAndCascadeAtomically() = runBlocking {
+    @Test fun backfillResumesOnDiskAndAllWritersRollbackAndCascadeAtomically(): Unit = runBlocking {
         withTimeout(60_000) {
             val context = InstrumentationRegistry.getInstrumentation().targetContext
             val name = "wp19-restart-${System.nanoTime()}.db"
             var db = Room.databaseBuilder(context, LibraryDb::class.java, name).build()
             try {
                 db.library().save(Source("a", "a", "sealed", false, 0, 0))
-                // Raw legacy inserts simulate the empty additive index after 14 -> 15.
+                // Raw generation-zero rows simulate a migrated catalog with an empty search index.
+                // Seed identity ownership and preserve insertion order without invoking search writers.
                 val sql = db.openHelper.writableDatabase
-                for (id in listOf("a:b", "a:c", "a:d")) sql.execSQL("""INSERT INTO items
-                    (id,source,title,category,kind,tvgId,encryptedUrl,search,generation,logo,parent)
-                    VALUES (?,'a','Old','Film','MOVIE','','sealed','old needle',1,'','')""", arrayOf(id))
+                db.withTransaction {
+                    for ((index, id) in listOf("a:b", "a:c", "a:d").withIndex()) {
+                        sql.execSQL("INSERT INTO content_identity(id,source) VALUES (?,'a')", arrayOf(id))
+                        sql.execSQL("""INSERT INTO items
+                            (id,source,title,category,kind,tvgId,encryptedUrl,search,generation,logo,parent,catalogGeneration,catalogOrder)
+                            VALUES (?,'a','Old','Film','MOVIE','','sealed','old needle',1,'','',0,?)""",
+                            arrayOf<Any>(id, index + 1L))
+                    }
+                }
+                sql.query("PRAGMA foreign_key_check").use { assertFalse(it.moveToFirst()) }
+                assertEquals(listOf("a:d", "a:c", "a:b"), db.library()
+                    .browse("a", "MOVIE", "", "needle", "recent", 20).first().map { it.id })
                 db.library().save(Mark("a:b", favorite = true, position = 25, duration = 100))
                 assertTrue(Wp19SearchBackfill(db).runBatch(1))
                 db.withTransaction { db.library().wp19PublishIfCovered() }
@@ -149,7 +159,7 @@ class Wp19SearchIndexTest {
         }
     }
 
-    @Test fun mixedSpanWindowMatchesFullReferenceWithoutReturningPrefixKinds() = runBlocking {
+    @Test fun mixedSpanWindowMatchesFullReferenceWithoutReturningPrefixKinds(): Unit = runBlocking {
         val context = InstrumentationRegistry.getInstrumentation().targetContext
         val db = Room.inMemoryDatabaseBuilder(context, LibraryDb::class.java).build()
         try {

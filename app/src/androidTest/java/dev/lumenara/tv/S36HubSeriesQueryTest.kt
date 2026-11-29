@@ -26,7 +26,7 @@ class S36HubSeriesQueryTest {
             val dao = db.library()
             dao.save(Source("source", "Fixture", "", false, 0, 3))
             val rows = (1..2).map { episode("series", it) }
-            dao.wp19SaveItems(listOf(series("series")) + rows.map {
+            saveFixture(db, listOf(series("series")) + rows.map {
                 it.copy(episodeVersion = 0, title = "Show S1E${it.episodeNumber}")
             })
             val updates = Channel<S36HubContinuation?>(Channel.UNLIMITED)
@@ -39,7 +39,7 @@ class S36HubSeriesQueryTest {
                 dao.save(Mark(rows[0].id, position = 90, duration = 100, updated = 2))
                 assertEquals(rows[1].id, next()?.id)
                 // Projection completion must switch the active reader without a caption gap.
-                dao.wp19SaveItems(rows)
+                saveFixture(db, rows)
                 dao.save(Mark(rows[1].id, position = 20, duration = 100, updated = 3))
                 val resumed = next()
                 assertEquals(rows[1].id, resumed?.id)
@@ -57,7 +57,7 @@ class S36HubSeriesQueryTest {
             val groups = (1..3).map { group ->
                 val parent = "series-$group"
                 val rows = (1..5000).map { episode(parent, it) }
-                dao.wp19SaveItems(listOf(series(parent)) + rows)
+                saveFixture(db, listOf(series(parent)) + rows)
                 val marks = listOf(Mark(rows[100].id, position = 90, duration = 100, updated = 10),
                     Mark(rows[2500].id, position = 41, duration = 100, updated = 20),
                     Mark(rows[4999].id, position = 10, duration = 0, updated = 20))
@@ -94,7 +94,7 @@ class S36HubSeriesQueryTest {
                 episode(parent.id, 2), episode(parent.id, 100), episode(parent.id, 101),
                 episode(parent.id, 102).copy(category = "Adult"))
             // A sibling version's newer progress must never enter this parent's selection.
-            dao.wp19SaveItems(listOf(parent, series("sibling"), episode("sibling", 1)) + rows)
+            saveFixture(db, listOf(parent, series("sibling"), episode("sibling", 1)) + rows)
             val cases = listOf(emptyList(),
                 listOf(Mark(rows[0].id, position = 89, duration = 100, updated = 4),
                     Mark(rows[2].id, position = 20, duration = 100, updated = 4)),
@@ -109,7 +109,7 @@ class S36HubSeriesQueryTest {
                     if (index % 2 == 0) row.copy(episodeVersion = 0,
                         title = "Show S${row.episodeSeason}E${row.episodeNumber}") else row
                 }
-                dao.wp19SaveItems(fixture)
+                saveFixture(db, fixture)
                 for (marks in cases) {
                     db.withTransaction {
                         rows.forEach { dao.save(Mark(it.id)) }
@@ -133,6 +133,14 @@ class S36HubSeriesQueryTest {
             }
             assertNull(dao.s36HubContinuation("missing", emptyList()).first())
         } finally { db.close() }
+    }
+
+    // Preserve deliberately legacy projections while satisfying the schema-17 identity FK.
+    private suspend fun saveFixture(db: LibraryDb, rows: List<Item>) = db.withTransaction {
+        val dao = db.library()
+        dao.wp23Identities(rows.map { Wp23ContentIdentity(it.id, it.source) })
+        dao.wp19SaveItems(rows)
+        db.openHelper.readableDatabase.query("PRAGMA foreign_key_check").use { assertFalse(it.moveToFirst()) }
     }
 
     private fun database(captured: AtomicReference<Pair<String, List<Any?>>> = AtomicReference()): LibraryDb =

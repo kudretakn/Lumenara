@@ -24,15 +24,15 @@ data class S36LegacyEpisodeProgress(val id: String, val title: String, val categ
 // Latest's id ASC preserves maxWithOrNull's first-in-ordered-list tie behavior.
 internal const val S36_HUB_CONTINUATION_SQL = """
     WITH pending AS (
-        SELECT 1 FROM items WHERE parent=:id AND episodeVersion!=1 AND category NOT IN (:hidden)
-            AND NOT EXISTS(SELECT 1 FROM items s WHERE s.id=:id AND s.category IN (:hidden)) LIMIT 1
+        SELECT 1 FROM wp23_active_items WHERE parent=:id AND episodeVersion!=1 AND category NOT IN (:hidden)
+            AND NOT EXISTS(SELECT 1 FROM wp23_active_items s WHERE s.id=:id AND s.category IN (:hidden)) LIMIT 1
     ), visible AS (
         SELECT i.id,i.episodeSeason AS season,i.episodeNumber AS episode,
             COALESCE(m.position,0) AS position,COALESCE(m.duration,0) AS duration,
             COALESCE(m.updated,0) AS updated
-        FROM items i LEFT JOIN marks m ON m.id=i.id
+        FROM wp23_active_items i LEFT JOIN marks m ON m.id=i.id
         WHERE i.parent=:id AND i.category NOT IN (:hidden)
-            AND NOT EXISTS(SELECT 1 FROM items s WHERE s.id=:id AND s.category IN (:hidden))
+            AND NOT EXISTS(SELECT 1 FROM wp23_active_items s WHERE s.id=:id AND s.category IN (:hidden))
             AND NOT EXISTS(SELECT 1 FROM pending)
     ), latest AS (
         SELECT * FROM visible WHERE position>0
@@ -64,8 +64,8 @@ interface S36HubSeriesDao {
 
     @Query("""SELECT i.id,i.title,i.category,i.episodeVersion,i.episodeSeason,i.episodeNumber,
         COALESCE(m.position,0) AS position,COALESCE(m.duration,0) AS duration,COALESCE(m.updated,0) AS updated
-        FROM items i LEFT JOIN marks m ON m.id=i.id WHERE i.parent=:id AND i.category NOT IN (:hidden)
-        AND NOT EXISTS(SELECT 1 FROM items s WHERE s.id=:id AND s.category IN (:hidden))""")
+        FROM wp23_active_items i LEFT JOIN marks m ON m.id=i.id WHERE i.parent=:id AND i.category NOT IN (:hidden)
+        AND NOT EXISTS(SELECT 1 FROM wp23_active_items s WHERE s.id=:id AND s.category IN (:hidden))""")
     fun s36LegacyProgress(id: String, hidden: List<String>): Flow<List<S36LegacyEpisodeProgress>>
 }
 

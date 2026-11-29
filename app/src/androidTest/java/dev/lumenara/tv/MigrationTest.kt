@@ -125,10 +125,17 @@ class MigrationTest {
             val db = Room.databaseBuilder(context, LibraryDb::class.java, name)
                 .addMigrations(LibraryDb.MIGRATION_7_8, LibraryDb.MIGRATION_8_9, LibraryDb.MIGRATION_9_10,
                     LibraryDb.MIGRATION_10_11, LibraryDb.MIGRATION_11_12, LibraryDb.MIGRATION_12_13,
-                    LibraryDb.MIGRATION_13_14, LibraryDb.MIGRATION_14_15, LibraryDb.MIGRATION_15_16).build()
+                    LibraryDb.MIGRATION_13_14, LibraryDb.MIGRATION_14_15, LibraryDb.MIGRATION_15_16, LibraryDb.MIGRATION_16_17).build()
             try {
                 runBlocking {
                     verifyUserState(db, from)
+                    // Completed migration re-entry is harmless; real interrupted migrations
+                    // roll back with Room's schema-open transaction and retry from version 16.
+                    LibraryDb.MIGRATION_16_17.migrate(db.openHelper.writableDatabase)
+                    db.openHelper.readableDatabase.query("SELECT COUNT(*) FROM items i LEFT JOIN content_identity c ON c.id=i.id WHERE c.id IS NULL OR c.source!=i.source").use {
+                        assertTrue(it.moveToFirst())
+                        assertEquals(0, it.getInt(0))
+                    }
                     db.openHelper.readableDatabase.query("SELECT COUNT(*) FROM wp19_search_documents").use {
                         assertTrue(it.moveToFirst())
                         assertEquals("Opening schema $from must not fill the index", 0, it.getInt(0))
@@ -190,7 +197,7 @@ class MigrationTest {
                     val columns = buildList { while (cursor.moveToNext()) add(cursor.getString(2)) }
                     assertEquals(listOf("feed", "name", "channel"), columns)
                 }
-                assertEquals(16, db.openHelper.readableDatabase.version)
+                assertEquals(17, db.openHelper.readableDatabase.version)
                 runBlocking {
                     // Empty index after DDL: fallback must work before any background batch.
                     assertTrue(!db.library().wp19SearchReady().first())
