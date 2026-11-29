@@ -36,9 +36,8 @@ constructor(private val repository: dagger.Lazy<Repository>, val prefs: Preferen
     val firstDrawn = firstDraw.drawn
     fun onFirstDraw() { firstDraw.onDraw(); backgroundWork.startup.onDraw() }
     suspend fun awaitFirstDraw() = firstDraw.await()
-    // Cheap visible details may begin after the populated frame; totals start independently.
-    val hubDetailsReady = firstDraw.detailsReady
-        .stateIn(viewModelScope, SharingStarted.Eagerly, false)
+    // Home admits optional visible details after its own populated/counts/focus draw.
+    // A process-wide shelf gate plus a nominal frame delay cannot establish local readiness.
     // Release optional subscriptions once the populated screen has had a quiet window.
     val backgroundReady = flow {
         backgroundWork.startup.idle.first { it }

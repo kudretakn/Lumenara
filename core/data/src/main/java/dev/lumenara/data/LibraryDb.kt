@@ -152,7 +152,7 @@ data class VersionCandidate(
 }
 
 @Dao
-interface LibraryDao : Wp19SearchDao, Wp22Dao, Wp22SeriesDao {
+interface LibraryDao : Wp19SearchDao, Wp22Dao, Wp22SeriesDao, S36HubSeriesDao {
     @Query("""SELECT NOT EXISTS(SELECT 1 FROM sources s
         LEFT JOIN catalog_derived_state d ON d.source=s.id
         WHERE (:source='' OR s.id=:source) AND (d.source IS NULL OR d.phase!='done'))""")

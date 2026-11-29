@@ -80,7 +80,8 @@ internal fun HubShelfTile(
 
 /** Reveal captions as well as artwork, once per shelf entry, never on LEFT/RIGHT. */
 @Composable
-private fun HubShelf(title: String, tag: String, content: LazyListScope.() -> Unit) {
+private fun HubShelf(title: String, tag: String, state: LazyListState,
+    content: LazyListScope.() -> Unit) {
     val requester = remember { BringIntoViewRequester() }
     var hasFocus by remember { mutableStateOf(false) }
     LaunchedEffect(hasFocus) {
@@ -102,6 +103,7 @@ private fun HubShelf(title: String, tag: String, content: LazyListScope.() -> Un
             horizontalArrangement = Arrangement.spacedBy(10.dp),
             // Include the unchanged focus scale and ring in the revealed shelf.
             contentPadding = PaddingValues(Spacing.unit),
+            state = state,
             content = content,
         )
     }
@@ -113,16 +115,20 @@ private fun HubChannelShelf(
     rows: List<Item>,
     play: (Item, List<Item>) -> Unit,
     focus: () -> Unit,
+    detailsReady: Boolean,
+    artworkReady: Boolean,
 ) {
+    val shelf = rememberLazyListState()
+    val visibleIds by remember(shelf) { derivedStateOf { shelf.layoutInfo.visibleItemsInfo.map { it.key }.toSet() } }
+    val visibleRows = remember(rows, visibleIds) { rows.filter { it.id in visibleIds } }
     var now by remember { mutableLongStateOf(System.currentTimeMillis()) }
-    val drawn by model.firstDrawn.collectAsStateWithLifecycle(context = Dispatchers.Main.immediate)
     // Home needs only the current programme. The general card store reads and sorts
     // every future slot for each composed channel, which is wasted work on this shelf.
-    val programmes by remember(rows, now, drawn) {
-        if (drawn) model.repo.liveNow(rows, now) else flowOf(emptyMap())
+    val programmes by remember(visibleRows, now, detailsReady) {
+        if (detailsReady && visibleRows.isNotEmpty()) model.repo.liveNow(visibleRows, now) else flowOf(emptyMap())
     }.collectAsStateWithLifecycle(emptyMap(), context = Dispatchers.Main.immediate)
     LaunchedEffect(Unit) { wallClockTicks(30_000).collect { now = it } }
-    HubShelf("SON KANAL", "channel-shelf-Son kanal") {
+    HubShelf("SON KANAL", "channel-shelf-Son kanal", shelf) {
         items(rows, key = { it.id }) { item ->
             val current = programmes[item.id]
             val logo = wp05ResolvedHubImage(item.id, item.logo) {
@@ -134,8 +140,8 @@ private fun HubChannelShelf(
             val latestFocus by rememberUpdatedState(focus)
             val click = remember(item) { { latestPlay(item, latestRows) } }
             val onFocus = remember { { latestFocus() } }
-            val artwork: @Composable BoxScope.() -> Unit = remember(model, item, logo) {
-                { HubArtwork(model, item, logo, channel = true) }
+            val artwork: @Composable BoxScope.() -> Unit = remember(model, item, logo, artworkReady) {
+                { HubArtwork(model, item, logo, artworkReady, channel = true) }
             }
             Column(Modifier.width(150.dp), verticalArrangement = Arrangement.spacedBy(Spacing.unit)) {
                 HubShelfTile(Wp17PosterCard.from(item), click, onFocus,
@@ -156,45 +162,42 @@ private fun HubChannelShelf(
 }
 
 @Composable
-private fun HubResumeShelf(model: LibraryModel, rows: List<Item>, open: (Item) -> Unit, focus: () -> Unit) {
-    val detailsReady by model.hubDetailsReady.collectAsStateWithLifecycle(context = Dispatchers.Main.immediate)
-    HubShelf("KALDIĞIN YERDEN DEVAM ET", "shelf-Kaldığın yerden devam et") {
+private fun HubResumeShelf(model: LibraryModel, rows: List<Item>, open: (Item) -> Unit, focus: () -> Unit,
+    detailsReady: Boolean, artworkReady: Boolean) {
+    val shelf = rememberLazyListState()
+    val visibleIds by remember(shelf) { derivedStateOf { shelf.layoutInfo.visibleItemsInfo.map { it.key }.toSet() } }
+    HubShelf("KALDIĞIN YERDEN DEVAM ET", "shelf-Kaldığın yerden devam et", shelf) {
         items(rows, key = { it.id }) { item ->
-            val episodes by remember(item.id, detailsReady) {
-                if (detailsReady && item.kind == "SERIES") model.repo.episodes(item.id) else flowOf(emptyList<Item>())
-            }.collectAsStateWithLifecycle(emptyList(), context = Dispatchers.Main.immediate)
-            val marks by remember(item.id, detailsReady) {
-                if (detailsReady && item.kind == "SERIES") model.repo.library.episodeMarks(item.id) else flowOf(emptyList<Mark>())
-            }.collectAsStateWithLifecycle(emptyList(), context = Dispatchers.Main.immediate)
-            val continuing by produceUiState<Item?>(null, episodes, marks) {
-                value = kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.Default) {
-                    episodes.continueItem(marks)
-                }
-            }
-            val observedMark by remember(item.id) {
-                model.repo.library.observeMark(item.id)
+            val demanded = detailsReady && item.id in visibleIds
+            val continuing by remember(item.id, item.kind, demanded) {
+                if (demanded && item.kind == "SERIES") model.repo.s36HubContinuation(item.id) else flowOf(null)
             }.collectAsStateWithLifecycle(null, context = Dispatchers.Main.immediate)
-            val mark = if (item.kind == "SERIES") marks.firstOrNull { it.id == continuing?.id } else observedMark
+            val observedMark by remember(item.id, item.kind, demanded) {
+                if (demanded && item.kind != "SERIES") model.repo.library.observeMark(item.id) else flowOf(null)
+            }.collectAsStateWithLifecycle(null, context = Dispatchers.Main.immediate)
+            val duration = continuing?.duration ?: observedMark?.duration ?: 0L
+            val position = continuing?.position ?: observedMark?.position ?: 0L
             val backdrop = wp05ResolvedHubImage(item.id, item.backdrop, item.logo) {
                 model.awaitFirstDraw()
                 // Listing backdrops can be absent even when a provider poster is available.
                 wp05ResolveHubImage({ model.repo.backdrop(item) }, { model.repo.poster(item) })
             }
-            val episode = continuing?.seriesEpisode()
-            val remaining = mark?.takeIf { it.duration > 0 }?.let {
-                "${((it.duration - it.position).coerceAtLeast(0) + 59_999) / 60_000} dk kaldı"
+            val caption = remember(continuing, position, duration) {
+                val remaining = if (duration > 0) {
+                    "${((duration - position).coerceAtLeast(0) + 59_999) / 60_000} dk kaldı"
+                } else null
+                listOfNotNull(continuing?.let { "S${it.season} · B${it.episode}" }, remaining)
+                    .joinToString(" · ").ifBlank { "İzlemeye devam et" }
             }
-            val caption = listOfNotNull(episode?.let { "S${it.season} · B${it.episode}" }, remaining)
-                .joinToString(" · ").ifBlank { "İzlemeye devam et" }
             val latestOpen by rememberUpdatedState(open)
             val latestFocus by rememberUpdatedState(focus)
             val click = remember(item) { { latestOpen(item) } }
             val onFocus = remember { { latestFocus() } }
-            val artwork: @Composable BoxScope.() -> Unit = remember(model, item, backdrop, mark) {
+            val artwork: @Composable BoxScope.() -> Unit = remember(model, item, backdrop, position, duration, artworkReady) {
                 {
-                    HubArtwork(model, item, backdrop)
-                    if ((mark?.duration ?: 0) > 0) ProgressLine(
-                        (mark?.position ?: 0).toFloat() / checkNotNull(mark).duration,
+                    HubArtwork(model, item, backdrop, artworkReady)
+                    if (duration > 0) ProgressLine(
+                        position.toFloat() / duration,
                         Modifier.align(Alignment.BottomStart),
                     )
                 }
@@ -213,11 +216,9 @@ private fun HubResumeShelf(model: LibraryModel, rows: List<Item>, open: (Item) -
 
 /** Address resolution, loader initialization and Coil loading are all pending artwork. */
 @Composable
-private fun HubArtwork(model: LibraryModel, item: Item, image: Wp05HubImage?, channel: Boolean = false) {
-    val drawn by model.firstDrawn.collectAsStateWithLifecycle(context = Dispatchers.Main.immediate)
-    val artworkReady by (LocalContext.current.applicationContext as LumenaraApp)
-        .hubArtworkReady.collectAsStateWithLifecycle(context = Dispatchers.Main.immediate)
-    val showImage = drawn && artworkReady && image?.address != null
+private fun HubArtwork(model: LibraryModel, item: Item, image: Wp05HubImage?, artworkReady: Boolean,
+    channel: Boolean = false) {
+    val showImage = artworkReady && image?.address != null
     key(item.id) {
         val pendingModifier = if (!showImage) Modifier.wp05HubImageDraw(image, image != null && image.address == null)
             else Modifier
@@ -241,10 +242,8 @@ private fun HubArtwork(model: LibraryModel, item: Item, image: Wp05HubImage?, ch
 private fun HubNavigationCard(
     model: LibraryModel, name: String, caption: String, icon: LumenIcon,
     modifier: Modifier, compact: Boolean, loading: Boolean, update: Boolean,
-    artworkItem: Item?, click: () -> Unit,
+    artworkItem: Item?, artworkReady: Boolean, click: () -> Unit,
 ) {
-    val artworkReady by (LocalContext.current.applicationContext as LumenaraApp)
-        .hubArtworkReady.collectAsStateWithLifecycle(context = Dispatchers.Main.immediate)
     val backdrop = wp05ResolvedHubImage(artworkItem?.id, artworkItem?.backdrop) {
         model.awaitFirstDraw()
         // Only a real wide image is eligible; never substitute a channel logo or poster.
@@ -313,9 +312,13 @@ internal fun Home(
     val rowsReady = recentResult != null && resumeResult != null
     var shellDrawn by remember(source) { mutableStateOf(false) }
     var rowsDrawn by remember(source) { mutableStateOf(false) }
+    var localDrawn by remember(source) { mutableStateOf(false) }
+    val firstDrawn by model.firstDrawn.collectAsStateWithLifecycle(context = Dispatchers.Main.immediate)
+    val artworkReady by (LocalContext.current.applicationContext as LumenaraApp)
+        .hubArtworkReady.collectAsStateWithLifecycle(context = Dispatchers.Main.immediate)
     val totals by model.hubTotalsUi.collectAsStateWithLifecycle(context = Dispatchers.Main.immediate)
     val scopedTotals = totals.readyOrNull()?.takeIf { it.first == source }?.second
-    val counts = listOf("LIVE", "MOVIE", "SERIES").map { scopedTotals?.getOrDefault(it, 0) }
+    val counts = remember(scopedTotals) { scopedTotals?.let { S36HubCounts.from(it) } }
     val hubError = recentState is ScreenUiState.Error || resumeState is ScreenUiState.Error || totals is ScreenUiState.Error
     LaunchedEffect(hubError) { if (hubError) model.onFirstDraw() }
     // Capture whether shelves were part of this composition, before draw mutates the state.
@@ -327,18 +330,26 @@ internal fun Home(
         rowsDrawn = true
         model.onFirstDraw()
     }
-    var hasHubFocus by remember(source) { mutableStateOf(false) }
+    val publishLocalDraw = rememberDeferredUiCallback<Unit>(source) { localDrawn = true }
+    // Source filtering keeps the same focus nodes; no new focus event is guaranteed.
+    var hasHubFocus by remember { mutableStateOf(false) }
     val update by model.update.collectAsStateWithLifecycle(context = Dispatchers.Main.immediate)
     var focused by rememberSaveable { mutableStateOf(lastCard) }
     val entry = remember { FocusRequester() }
     val list = rememberLazyListState()
+    val visibleShelves by remember(list) {
+        derivedStateOf { list.layoutInfo.visibleItemsInfo.map { it.key }.toSet() }
+    }
     val cards = LibraryRoute.hub
-    val focusedRoute = LibraryRoute.fromSaved(focused)
-    val target = focusedRoute.takeIf { it in cards }
-        ?: LibraryRoute.fromSaved(lastCard).takeIf { it in cards } ?: LibraryRoute.Live
+    // Keep one requester on the entry target. DPAD focus/history updates must not move it.
+    val target = remember {
+        LibraryRoute.fromSaved(focused).takeIf { it in cards }
+            ?: LibraryRoute.fromSaved(lastCard).takeIf { it in cards } ?: LibraryRoute.Live
+    }
     val returnShelf = remember { focused.takeIf { it == "recent" || it == "resume" } }
-    var restored by remember { mutableStateOf(false) }
-    LaunchedEffect(recentResult, resumeResult, shelvesComposed, hubError) {
+    val entryModifier = s36HubEntryFocus(entry, returnShelf == null, hasHubFocus)
+    var restored by remember { mutableStateOf(returnShelf == null) }
+    LaunchedEffect(recentResult?.isEmpty(), resumeResult?.isEmpty(), shelvesComposed, hubError) {
         // A warm snapshot can restore the tile before the resumed query removes its shelf.
         val lostShelf = when (focused) {
             "recent" -> recentState is ScreenUiState.Error || recentResult?.isEmpty() == true
@@ -346,10 +357,9 @@ internal fun Home(
             else -> false
         }
         if (restored && lostShelf) {
-            focused = target.id
             list.scrollToItemAfterLayout(0)
-            withFrameNanos { }
-            entry.requestFocus()
+            entry.requestFocusAfterLayout()
+            focused = target.id
         }
         if (!restored) {
             if (returnShelf != null && !shelvesComposed) return@LaunchedEffect
@@ -359,8 +369,7 @@ internal fun Home(
                 returnShelf == "resume" && resume.isNotEmpty() -> list.scrollToItemAfterLayout(if (recent.isEmpty()) 3 else 4)
                 else -> {
                     if (list.firstVisibleItemIndex != 0) list.scrollToItemAfterLayout(0)
-                    withFrameNanos { }
-                    entry.requestFocus()
+                    entry.requestFocusAfterLayout()
                 }
             }
             restored = true
@@ -385,6 +394,14 @@ internal fun Home(
                 publishRowsDraw(Unit)
             }
             hubDraw.onDraw(rowsReady && shelvesComposed, scopedTotals != null, hasHubFocus, Perf::hubDraw)
+            // A rendered read error must not starve details in the other successful shelf.
+            // It remains an error for the unchanged Hub acceptance checks above.
+            val historySettled = (recentResult != null || recentState is ScreenUiState.Error) &&
+                (resumeResult != null || resumeState is ScreenUiState.Error)
+            if (shelvesComposed && historySettled && (scopedTotals != null || totals is ScreenUiState.Error) &&
+                hasHubFocus && !localDrawn) {
+                publishLocalDraw(Unit)
+            }
         }, state = list,
             contentPadding = PaddingValues(bottom = Spacing.shelfGap),
             verticalArrangement = Arrangement.spacedBy(Spacing.cardGap)) {
@@ -403,11 +420,7 @@ internal fun Home(
                         val index = row * 3 + column
                         val route = cards[index]
                         val name = stringResource(route.labelRes)
-                        val caption = if (index < 3 && counts[index] != null) {
-                            val number = java.text.NumberFormat.getIntegerInstance(java.util.Locale.forLanguageTag("tr"))
-                                .format(counts[index] ?: 0)
-                            "$number " + listOf("kanal", "film", "dizi")[index]
-                        } else ""
+                        val caption = counts?.caption(index).orEmpty()
                         // Measure the grid slot independently of the card's focus transform.
                         Box(Modifier.weight(1f).height(if (row == 0) 100.dp else 40.dp)
                             .testTag("hub-slot-${route.legacyName}")) {
@@ -417,11 +430,12 @@ internal fun Home(
                                     .testTag("hub-${route.legacyName}").semantics {
                                         contentDescription = name
                                         if (route == LibraryRoute.Settings && update != null) stateDescription = "Güncelleme hazır"
-                                    }.then(if (route == target) Modifier.focusRequester(entry) else Modifier)
+                                    }.then(if (route == target) entryModifier else Modifier)
                                     .onFocusChanged { if (it.isFocused) focused = route.id },
                                 update = route == LibraryRoute.Settings && update != null,
                                 compact = row == 1,
-                                loading = index < 3 && counts[index] == null && totals !is ScreenUiState.Error,
+                                loading = index < 3 && counts == null && totals !is ScreenUiState.Error,
+                                artworkReady = artworkReady,
                                 artworkItem = when (index) {
                                     0 -> recent.firstOrNull()
                                     1 -> resume.firstOrNull { it.kind == "MOVIE" }
@@ -450,15 +464,17 @@ internal fun Home(
                 }
             }
             if (shelvesComposed && recent.isNotEmpty()) item(key = "recent-live") {
-                HubChannelShelf(model, recent, play, { focused = "recent" })
+                HubChannelShelf(model, recent, play, { focused = "recent" },
+                    localDrawn && "recent-live" in visibleShelves, firstDrawn && artworkReady)
             }
             if (shelvesComposed && resume.isNotEmpty()) item(key = "resume") {
                 Box(Modifier.padding(top = if (recent.isNotEmpty()) Spacing.cardGap else 0.dp)) {
-                    HubResumeShelf(model, resume, open, { focused = "resume" })
+                    HubResumeShelf(model, resume, open, { focused = "resume" },
+                        localDrawn && "resume" in visibleShelves, firstDrawn && artworkReady)
                 }
             }
             if (hubError) item { Wp17ScreenError(model::retryHub, requestFocus = false) }
-            if (counts.all { it == 0 }) item {
+            if (counts?.empty == true) item {
                 Text("İçerik eklemek için Ayarlar bölümünden IPTV Kaynakları’nı açın.",
                     style = LumenType.body, color = LumenColors.textSecondary)
             }
