@@ -24,6 +24,21 @@ internal object S1HubFocus {
     fun changed(hasFocus: Boolean) {
         if (active()) Perf.s1Event("startup_focus_event", "has_focus=$hasFocus")
     }
+    suspend fun <T> requestSuspend(block: suspend () -> T): T {
+        if (!active()) return block()
+        Perf.s1Event("startup_focus_request", "edge=start")
+        var completed = false
+        var accepted = "unmeasured"
+        val began = SystemClock.uptimeMillis()
+        return try {
+            val result = block()
+            if (result is Boolean) accepted = result.toString()
+            completed = true
+            result
+        } finally {
+            Perf.s1Event("startup_focus_request", "edge=end completed=$completed accepted=$accepted ms=${SystemClock.uptimeMillis() - began}")
+        }
+    }
     fun <T> request(block: () -> T): T {
         if (!active()) return block()
         Perf.s1Event("startup_focus_request", "edge=start")
