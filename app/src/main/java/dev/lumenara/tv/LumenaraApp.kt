@@ -103,7 +103,7 @@ class LumenaraApp : Application(), ImageLoaderFactory, androidx.work.Configurati
             .okHttpClient(Transport.imageClient())
             .diskCache(disk)
             .memoryCache(memory)
-            .eventListenerFactory(S1StartupArtwork)
+            .eventListenerFactory(S10ArtworkEvents)
             .respectCacheHeaders(false)
             .allowRgb565(true)
             .bitmapFactoryMaxParallelism(S5_ARTWORK_BITMAP_PARALLELISM)

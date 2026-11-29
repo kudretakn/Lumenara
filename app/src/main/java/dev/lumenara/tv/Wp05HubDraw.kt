@@ -10,12 +10,17 @@ import androidx.compose.ui.layout.onGloballyPositioned
 /** One entry per composed image surface, including unresolved addresses. Never stores an ID/URL. */
 internal class Wp05HubDraw {
     class Image {
-        // Geometry is consumed by draw on the same thread; it needs no snapshot writes.
+        // Main-thread draw bookkeeping. Neither geometry nor completion is Compose state.
         var bounds = Rect.Zero
-        var terminalDrawn by mutableStateOf(false)
+        var terminalDrawn = false
     }
     private val images = mutableStateListOf<Image>()
     private val reported = mutableSetOf<String>()
+    private var revision = 0L
+    private var checkedRevision = 0L
+    private var notifiedRevision = 0L
+    // Read only from draw. A retained image layer can request a gate recheck without composition.
+    private var drawSignal by mutableIntStateOf(0)
     // Installed by the Home artwork scope; the callback posts outside traversal.
     var s5ShellDraw: (() -> Unit)? = null
     var viewport = Rect.Zero
@@ -30,10 +35,27 @@ internal class Wp05HubDraw {
         report("startup_hub_local_draw", local)
         report("startup_hub_artwork_draw", artwork)
         report("startup_hub_full_draw", local && artwork)
+        checkedRevision = revision
     }
-    fun artworkDrawn(): Boolean = viewport.width > 0 && viewport.height > 0 && images.all {
-        val visible = it.bounds.width > 0 && it.bounds.height > 0 && it.bounds.overlaps(viewport)
-        !visible || it.terminalDrawn
+    fun imageDrawn(image: Image, terminal: Boolean): Boolean {
+        if (image.terminalDrawn == terminal) return false
+        image.terminalDrawn = terminal
+        revision++
+        return true
+    }
+    /** Called outside traversal, only if the parent did not already check this child's draw. */
+    fun recheckAfterDraw() {
+        if (checkedRevision != revision && notifiedRevision != revision) {
+            notifiedRevision = revision
+            drawSignal++
+        }
+    }
+    fun artworkDrawn(): Boolean {
+        drawSignal // Observe in the draw phase, never in the image/card composition scope.
+        return viewport.width > 0 && viewport.height > 0 && images.all {
+            val visible = it.bounds.width > 0 && it.bounds.height > 0 && it.bounds.overlaps(viewport)
+            !visible || it.terminalDrawn
+        }
     }
 }
 
@@ -45,7 +67,7 @@ internal fun Modifier.wp05HubImageDraw(identity: Any?, terminal: Boolean): Modif
     val hub = LocalWp05HubDraw.current ?: return this
     val image = remember(hub) { Wp05HubDraw.Image() }
     val previousIdentity = remember(hub) { arrayOf(identity) }
-    val publishDraw = rememberDeferredUiCallback<Boolean>(image, identity) { image.terminalDrawn = it }
+    val recheckDraw = rememberDeferredUiCallback<Unit>(image, identity) { hub.recheckAfterDraw() }
     DisposableEffect(hub, image) {
         hub.add(image)
         onDispose { hub.remove(image) }
@@ -57,7 +79,8 @@ internal fun Modifier.wp05HubImageDraw(identity: Any?, terminal: Boolean): Modif
     }
     return onGloballyPositioned { image.bounds = it.boundsInWindow() }.drawWithContent {
         drawContent()
-        publishDraw(terminal)
+        // A missing address's fallback is terminal in this very frame, with no snapshot write.
+        if (hub.imageDrawn(image, terminal)) recheckDraw(Unit)
     }
 }
 
