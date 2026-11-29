@@ -82,11 +82,11 @@ internal fun s5HubImage(model: LibraryModel, item: Item?, surface: S36ArtworkSur
                     else session.addresses.resolve(row.backdrop) { model.repo.backdrop(row) }
                 }
                 when (surface) {
-                    S36ArtworkSurface.CHANNEL -> Wp05HubImage(poster())
+                    S36ArtworkSurface.CHANNEL -> Wp05HubImage(poster()?.takeIf(String::isNotBlank))
                     S36ArtworkSurface.RESUME -> wp05ResolveHubImage({ backdrop() }, { poster() })
                     S36ArtworkSurface.NAVIGATION -> Wp05HubImage(backdrop()?.takeIf(String::isNotBlank), "backdrop")
                 }
-            }
+            }.also { if (it.address.isNullOrBlank()) s10MissingArtwork() }
         }.value
     }
 }

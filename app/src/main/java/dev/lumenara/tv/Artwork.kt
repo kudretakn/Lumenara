@@ -21,7 +21,6 @@ import dev.lumenara.design.LumenIcon
 import dev.lumenara.design.LumenType
 import dev.lumenara.design.Spacing
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
-import coil.compose.AsyncImage
 import coil.imageLoader
 import coil.intercept.Interceptor
 import coil.network.HttpException
@@ -75,40 +74,29 @@ internal fun Artwork(model: LibraryModel, item: Item?, address: String?,
     val context = LocalContext.current
     // Legacy detail/logo callers resolve their size after layout, without subcomposition.
     // Grids supply both dimensions and permission once at their parent.
-    val sharedPermissions = LocalS5ArtworkPermissions.current
-    val permitted = if (allowHttp != null) allowHttp else if (sharedPermissions != null) {
-        item?.source?.let(sharedPermissions::get) == true
-    } else {
-        val sources by model.sources.collectAsStateWithLifecycle(context = Dispatchers.Main.immediate)
-        sources?.firstOrNull { it.id == item?.source }?.allowHttp == true
+    val missing = address.isNullOrBlank()
+    val permitted = if (missing) false else {
+        val sharedPermissions = LocalS5ArtworkPermissions.current
+        if (allowHttp != null) allowHttp else if (sharedPermissions != null) {
+            item?.source?.let(sharedPermissions::get) == true
+        } else {
+            val sources by model.sources.collectAsStateWithLifecycle(context = Dispatchers.Main.immediate)
+            sources?.firstOrNull { it.id == item?.source }?.allowHttp == true
+        }
     }
     var measured by remember { mutableStateOf(IntSize.Zero) }
     val w = if (width > 0) width else measured.width
     val h = if (height > 0) height else measured.height
-    val request = remember(context, address, permitted, w, h, role) {
-        address?.takeIf { w > 0 && h > 0 }?.let { artworkRequest(context, it, permitted, w, h, role) }
-    }
-    var loaded by remember(request) { mutableStateOf(false) }
-    val settled = if (LocalWp05HubDraw.current != null) {
-        remember(request) { mutableStateOf(address.isNullOrBlank()) }
-    } else null
-    val hubDrawModifier = if (settled != null) Modifier.wp05HubImageDraw(item?.id to request, settled.value)
-        else Modifier
     val channel = item?.kind == "LIVE"
-    Box((if (width > 0 && height > 0) modifier else modifier.onSizeChangedAfterLayout { measured = it })
-        .then(if (channel) Modifier.background(LumenColors.surface3) else Modifier)
-        .then(hubDrawModifier)) {
+    S10ArtworkSlot(item?.id, address, permitted, w, h,
+        // A local fallback needs neither decode dimensions nor a later size-state publication.
+        (if (missing || (width > 0 && height > 0)) modifier else modifier.onSizeChangedAfterLayout { measured = it })
+            .then(if (channel) Modifier.background(LumenColors.surface3) else Modifier),
+        role = role, imageFraction = if (channel) .7f else 1f,
+        contentScale = if (channel) ContentScale.Fit else contentScale, alignment = alignment) { loaded ->
         // Never invent a backdrop or substitute a show's poster for a person's portrait.
         if (showFallback && !loaded && item != null && role !in listOf("backdrop", "person")) {
             ArtworkFallback(item.title, item.kind, Modifier.matchParentSize())
-        }
-        Box(Modifier.matchParentSize(), contentAlignment = Alignment.Center) {
-            if (request != null) key(request) {
-                AsyncImage(request, null, Modifier.fillMaxSize(if (channel) .7f else 1f),
-                    contentScale = if (channel) ContentScale.Fit else contentScale,
-                    alignment = alignment,
-                    onSuccess = { loaded = true; settled?.value = true }, onError = { loaded = false; settled?.value = true })
-            }
         }
     }
 }
@@ -223,7 +211,8 @@ internal fun PrefetchArtwork(model: LibraryModel, grid: LazyGridState, rows: Lis
                     val height = if (item.kind == "LIVE") width else (width * 1.5f).toInt()
                     val useLogo = item.kind == "LIVE" && currentLogo != null
                     backgroundWork.speculative {
-                        val address = (if (useLogo) logo else model.repo.poster(item)) ?: return@speculative
+                        val address = (if (useLogo) logo else model.repo.poster(item))
+                            ?.takeIf(String::isNotBlank) ?: return@speculative
                         context.imageLoader.execute(artworkRequest(context, address, allow, width, height))
                     }
                 }
