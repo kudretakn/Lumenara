@@ -69,12 +69,17 @@ fun FocusCard(
             .drawWithContent {
                 // A graphicsLayer also transforms the bounds reported by the focus node.
                 // Canvas scaling affects pixels only, so horizontal focus cannot re-scroll a row.
-                scale(1f + (focusedScale - 1f) * focus) {
+                val amount = focus
+                // The common shelf case has no ring/transform to paint. Keep the animated
+                // state read in draw, including the final zero frame of focus exit.
+                if (amount == 0f) {
+                    drawContent()
+                } else scale(1f + (focusedScale - 1f) * amount) {
                     this@drawWithContent.drawContent()
                     // Outside the fill, with no gap; drawing does not affect measurement.
                     val width = Motion.focusRingWidth.toPx()
                     drawRoundRect(
-                        color = LumenColors.focus.copy(alpha = focus),
+                        color = LumenColors.focus.copy(alpha = amount),
                         topLeft = Offset(-width / 2, -width / 2),
                         size = Size(size.width + width, size.height + width),
                         cornerRadius = CornerRadius(Radii.card.toPx() + width / 2),

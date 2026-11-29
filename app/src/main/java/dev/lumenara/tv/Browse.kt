@@ -62,12 +62,12 @@ internal fun HubShelfTile(
 ) {
     var restoreFocus by rememberSaveable(card.id) { mutableStateOf(false) }
     val requester = remember { FocusRequester() }
-    LaunchedEffect(Unit) {
-        if (restoreFocus) {
-            withFrameNanos { }
-            requester.requestFocus()
-            restoreFocus = false
-        }
+    // Only a saved return starts restoration. Clicking a mounted card must not start it.
+    val restoring = remember { restoreFocus }
+    if (restoring) LaunchedEffect(Unit) {
+        withFrameNanos { }
+        requester.requestFocus()
+        restoreFocus = false
     }
     FocusCard(
         onClick = { restoreFocus = true; click() },
@@ -85,12 +85,10 @@ private fun HubShelf(title: String, tag: String, state: LazyListState,
     content: LazyListScope.() -> Unit) {
     val requester = remember { BringIntoViewRequester() }
     var hasFocus by remember { mutableStateOf(false) }
-    LaunchedEffect(hasFocus) {
-        if (hasFocus) {
-            kotlinx.coroutines.withContext(Dispatchers.Main.immediate) {
-                withFrameNanos { }
-                requester.bringIntoView()
-            }
+    if (hasFocus) LaunchedEffect(Unit) {
+        kotlinx.coroutines.withContext(Dispatchers.Main.immediate) {
+            withFrameNanos { }
+            requester.bringIntoView()
         }
     }
     // LibraryScreen already insets this viewport by the TV safe area. Request the
@@ -123,27 +121,31 @@ private fun HubChannelShelf(
     val imageWidth = with(LocalDensity.current) { 150.dp.roundToPx() }
     val imageHeight = (imageWidth * 9f / 16f).roundToInt()
     val shelf = rememberLazyListState()
-    val visibleIds by remember(shelf) { derivedStateOf { shelf.layoutInfo.visibleItemsInfo.map { it.key }.toSet() } }
+    val visibleIds by remember(shelf) {
+        derivedStateOf(structuralEqualityPolicy()) { shelf.layoutInfo.visibleItemsInfo.map { it.key }.toSet() }
+    }
     val visibleRows = remember(rows, visibleIds) { rows.filter { it.id in visibleIds } }
     var now by remember { mutableLongStateOf(System.currentTimeMillis()) }
     // Home needs only the current programme. The general card store reads and sorts
     // every future slot for each composed channel, which is wasted work on this shelf.
-    val programmes by remember(visibleRows, now, detailsReady) {
-        if (detailsReady && visibleRows.isNotEmpty()) model.repo.liveNow(visibleRows, now) else flowOf(emptyMap())
-    }.collectAsStateWithLifecycle(emptyMap(), context = Dispatchers.Main.immediate)
+    val programmes = s9HubDetailState(detailsReady && visibleRows.isNotEmpty(), emptyMap<String, Slot>(),
+        model, visibleRows, now) { model.repo.liveNow(visibleRows, now) }
     LaunchedEffect(Unit) { wallClockTicks(30_000).collect { now = it } }
     HubShelf("SON KANAL", "channel-shelf-Son kanal", shelf) {
         items(rows, key = { it.id }) { item ->
-            val current = programmes[item.id]
-            val logo = s5HubImage(model, item, S36ArtworkSurface.CHANNEL,
-                visibleDemand && item.id in visibleIds)
+            // A programme change in one channel must not invalidate every tile in the row.
+            val currentState = remember(programmes, item.id) {
+                derivedStateOf(structuralEqualityPolicy()) { programmes.value[item.id] }
+            }
+            val current = currentState.value
+            val demanded = visibleDemand && item.id in visibleIds
             val latestPlay by rememberUpdatedState(play)
             val latestRows by rememberUpdatedState(rows)
             val latestFocus by rememberUpdatedState(focus)
             val click = remember(item) { { latestPlay(item, latestRows) } }
             val onFocus = remember { { latestFocus() } }
-            val artwork: @Composable BoxScope.() -> Unit = remember(model, item, logo, artworkReady, imageWidth, imageHeight) {
-                { HubArtwork(model, item, logo, artworkReady, imageWidth, imageHeight, channel = true) }
+            val artwork: @Composable BoxScope.() -> Unit = remember(model, item, demanded, artworkReady, imageWidth, imageHeight) {
+                { HubArtwork(model, item, demanded, artworkReady, imageWidth, imageHeight, channel = true) }
             }
             Column(Modifier.width(150.dp), verticalArrangement = Arrangement.spacedBy(Spacing.unit)) {
                 HubShelfTile(Wp17PosterCard.from(item), click, onFocus,
@@ -169,20 +171,19 @@ private fun HubResumeShelf(model: LibraryModel, rows: List<Item>, open: (Item) -
     val imageWidth = with(LocalDensity.current) { 180.dp.roundToPx() }
     val imageHeight = (imageWidth * 9f / 16f).roundToInt()
     val shelf = rememberLazyListState()
-    val visibleIds by remember(shelf) { derivedStateOf { shelf.layoutInfo.visibleItemsInfo.map { it.key }.toSet() } }
+    val visibleIds by remember(shelf) {
+        derivedStateOf(structuralEqualityPolicy()) { shelf.layoutInfo.visibleItemsInfo.map { it.key }.toSet() }
+    }
     HubShelf("KALDIĞIN YERDEN DEVAM ET", "shelf-Kaldığın yerden devam et", shelf) {
         items(rows, key = { it.id }) { item ->
             val demanded = detailsReady && item.id in visibleIds
-            val continuing by remember(item.id, item.kind, demanded) {
-                if (demanded && item.kind == "SERIES") model.repo.s36HubContinuation(item.id) else flowOf(null)
-            }.collectAsStateWithLifecycle(null, context = Dispatchers.Main.immediate)
-            val observedMark by remember(item.id, item.kind, demanded) {
-                if (demanded && item.kind != "SERIES") model.repo.library.observeMark(item.id) else flowOf(null)
-            }.collectAsStateWithLifecycle(null, context = Dispatchers.Main.immediate)
+            val continuing by s9HubDetailState<S36HubContinuation?>(demanded && item.kind == "SERIES",
+                null, model, item.id) { model.repo.s36HubContinuation(item.id) }
+            val observedMark by s9HubDetailState<Mark?>(demanded && item.kind != "SERIES",
+                null, model, item.id) { model.repo.library.observeMark(item.id) }
             val duration = continuing?.duration ?: observedMark?.duration ?: 0L
             val position = continuing?.position ?: observedMark?.position ?: 0L
-            val backdrop = s5HubImage(model, item, S36ArtworkSurface.RESUME,
-                visibleDemand && item.id in visibleIds)
+            val artworkDemanded = visibleDemand && item.id in visibleIds
             val caption = remember(continuing, position, duration) {
                 val remaining = if (duration > 0) {
                     "${((duration - position).coerceAtLeast(0) + 59_999) / 60_000} dk kaldı"
@@ -194,9 +195,9 @@ private fun HubResumeShelf(model: LibraryModel, rows: List<Item>, open: (Item) -
             val latestFocus by rememberUpdatedState(focus)
             val click = remember(item) { { latestOpen(item) } }
             val onFocus = remember { { latestFocus() } }
-            val artwork: @Composable BoxScope.() -> Unit = remember(model, item, backdrop, position, duration, artworkReady, imageWidth, imageHeight) {
+            val artwork: @Composable BoxScope.() -> Unit = remember(model, item, artworkDemanded, position, duration, artworkReady, imageWidth, imageHeight) {
                 {
-                    HubArtwork(model, item, backdrop, artworkReady, imageWidth, imageHeight)
+                    HubArtwork(model, item, artworkDemanded, artworkReady, imageWidth, imageHeight)
                     if (duration > 0) ProgressLine(
                         position.toFloat() / duration,
                         Modifier.align(Alignment.BottomStart),
@@ -217,8 +218,12 @@ private fun HubResumeShelf(model: LibraryModel, rows: List<Item>, open: (Item) -
 
 /** Address resolution, loader initialization and Coil loading are all pending artwork. */
 @Composable
-private fun HubArtwork(model: LibraryModel, item: Item, image: Wp05HubImage?, artworkReady: Boolean,
+private fun HubArtwork(model: LibraryModel, item: Item, visibleDemand: Boolean, artworkReady: Boolean,
     width: Int, height: Int, channel: Boolean = false) {
+    // Resolve/read inside this restart scope, not the lazy item containing title/caption/focus.
+    // Undemanded tiles need neither a producer nor its no-op coroutine on first composition.
+    val image = if (visibleDemand) s5HubImage(model, item,
+        if (channel) S36ArtworkSurface.CHANNEL else S36ArtworkSurface.RESUME, true) else null
     val showImage = artworkReady && image?.address != null
     key(item.id) {
         val pendingModifier = if (!showImage) Modifier.wp05HubImageDraw(image, image != null && image.address == null)
@@ -248,7 +253,8 @@ private fun HubNavigationCard(
     artworkItem: Item?, artworkReady: Boolean, click: () -> Unit,
 ) {
     val (demand, demandModifier) = rememberS5ArtworkDemand(!compact)
-    val backdrop = s5HubImage(model, artworkItem, S36ArtworkSurface.NAVIGATION, !compact && demand.visible)
+    val backdrop = if (!compact && demand.visible)
+        s5HubImage(model, artworkItem, S36ArtworkSurface.NAVIGATION, true) else null
     val pendingImage = !compact && (backdrop == null || (backdrop?.address != null && !artworkReady))
     val trackedModifier = if (!compact && (pendingImage || backdrop?.address == null))
         modifier.wp05HubImageDraw(artworkItem?.id, !pendingImage) else modifier
@@ -339,7 +345,7 @@ internal fun Home(
     val entry = remember { FocusRequester() }
     val list = rememberLazyListState()
     val visibleShelves by remember(list) {
-        derivedStateOf { list.layoutInfo.visibleItemsInfo.map { it.key }.toSet() }
+        derivedStateOf(structuralEqualityPolicy()) { list.layoutInfo.visibleItemsInfo.map { it.key }.toSet() }
     }
     val cards = LibraryRoute.hub
     // Keep one requester on the entry target. DPAD focus/history updates must not move it.
