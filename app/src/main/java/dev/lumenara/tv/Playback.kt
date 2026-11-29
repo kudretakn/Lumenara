@@ -61,7 +61,7 @@ internal fun Video(
 ) {
     val context = androidx.compose.ui.platform.LocalContext.current
     val owner = LocalLifecycleOwner.current
-    val lifecycle by owner.lifecycle.currentStateFlow.collectAsState()
+    val lifecycle by owner.lifecycle.currentStateFlow.collectAsState(context = Dispatchers.Main.immediate)
     val routeSession = remember { dev.lumenara.player.api.PlaybackSession() }
     val session = ownership ?: remember(item.id) { PlaybackOwnership(item.id, initial, routeSession) }
     if (!lifecycle.isAtLeast(Lifecycle.State.STARTED)) return
@@ -88,11 +88,12 @@ internal fun Video(
         controller.videoFormat = videoFormat
     }
     var videoOutput by remember { mutableStateOf<PlayerView?>(null) }
-    val size by remember { model.prefs.text("size", "Orta") }.collectAsStateWithLifecycle("Orta")
+    val publishVideoOutput = rememberDeferredUiCallback<PlayerView>(controller) { videoOutput = it }
+    val size by remember { model.prefs.text("size", "Orta") }.collectAsStateWithLifecycle("Orta", context = Dispatchers.Main.immediate)
     val color by remember {
         model.prefs.text("color", "Beyaz")
     }
-        .collectAsStateWithLifecycle("Beyaz")
+        .collectAsStateWithLifecycle("Beyaz", context = Dispatchers.Main.immediate)
     val binding = remember(session, item.id, item.encryptedUrl, attempt, subtitle, preview, multi) { session.newBinding() }
     LaunchedEffect(error) { currentFailure(error.isNotEmpty()) }
     LaunchedEffect(controller, binding) {
@@ -120,7 +121,7 @@ internal fun Video(
                     isFocusableInTouchMode = false
                     descendantFocusability = android.view.ViewGroup.FOCUS_BLOCK_DESCENDANTS
                     keepScreenOn = true
-                    videoOutput = this
+                    publishVideoOutput(this)
                 }
             },
             update = {
@@ -154,7 +155,7 @@ internal fun Video(
         if (!preview) Reconnecting(retry)
         if (error.isNotEmpty()) {
             val retryFocus = remember { FocusRequester() }
-            if (!preview) LaunchedEffect(error) { retryFocus.requestFocus() }
+            if (!preview) LaunchedEffect(error) { retryFocus.requestFocusAfterLayout() }
             Column(Modifier.align(Alignment.Center).background(LumenColors.surface1).padding(12.dp)) {
                 Text(error, maxLines = 3)
                 if (!preview) Button(onClick = { controller.error = ""; retry.manual() },
@@ -190,7 +191,7 @@ internal fun Playback(
     var subtitleNotice by remember(item.id) { mutableStateOf("") }
     var channelQuery by remember { mutableStateOf("") }
     var category by remember { mutableStateOf("") }
-    val scope = rememberCoroutineScope()
+    val scope = rememberCoroutineScope { Dispatchers.Main.immediate }
     val episodeCatalog = rememberWp14SeriesCatalog(if (item.kind == "EPISODE") group else emptyList())
     val zap = remember(scope) { LiveZapController<Pair<Item, List<Item>>>(scope, targetId = { it.first.id }) }
     SideEffect { zap.synchronize(item.id) }
@@ -258,13 +259,15 @@ internal fun Playback(
     var delayMs by remember(item.id) { mutableLongStateOf(0) }
     val subtitleDelay = remember { java.util.concurrent.atomic.AtomicLong() }
     LaunchedEffect(item.id) {
-        subtitleDelay.set(0L)
-        val key = model.repo.preferenceKey(item)
-        delayMs = model.prefs.subtitleDelay(item)
-        subtitleDelay.set(delayMs * 1000)
-        preferenceKey = key
-        val cached = withContext(Dispatchers.IO) { model.repo.subtitles.cache.find(preferenceKey) }
-        if (cached != null && model.prefs.playbackChoice("text", preferenceKey) != "off") subtitle = subtitleConfiguration(cached)
+        withContext(Dispatchers.Main.immediate) {
+            subtitleDelay.set(0L)
+            val key = model.repo.preferenceKey(item)
+            delayMs = model.prefs.subtitleDelay(item)
+            subtitleDelay.set(delayMs * 1000)
+            preferenceKey = key
+            val cached = withContext(Dispatchers.IO) { model.repo.subtitles.cache.find(preferenceKey) }
+            if (cached != null && model.prefs.playbackChoice("text", preferenceKey) != "off") subtitle = subtitleConfiguration(cached)
+        }
     }
     fun changeSubtitleDelay(value: Long) {
         delayMs = value
@@ -294,11 +297,11 @@ internal fun Playback(
     val preferred by remember {
         model.prefs.text("engine", "Media3")
     }
-        .collectAsStateWithLifecycle(null)
+        .collectAsStateWithLifecycle(null, context = Dispatchers.Main.immediate)
     val fallback by remember {
         model.prefs.text("fallback", "Açık")
     }
-        .collectAsStateWithLifecycle("Açık")
+        .collectAsStateWithLifecycle("Açık", context = Dispatchers.Main.immediate)
     if (preferred == null) return
     val ownership = remember(item.id) {
         PlaybackOwnership(item.id, initial, routeSession).also {
@@ -308,7 +311,7 @@ internal fun Playback(
     }
     // Reset collection for a new item so its select() is reflected in the first composition.
     val requestedEngine by key(ownership) {
-        routeSession.requestedEngine.collectAsState()
+        routeSession.requestedEngine.collectAsState(context = Dispatchers.Main.immediate)
     }
     if (requestedEngine == dev.lumenara.player.api.EngineKind.VLC) {
         VlcScreen(
@@ -431,14 +434,14 @@ internal fun Playback(
             sleepTimerVersion++
         }
         val optionsState = rememberLazyListState()
-        LaunchedEffect(panel) { if (!panel) optionsState.scrollToItem(0) }
+        LaunchedEffect(panel) { if (!panel) optionsState.requestScrollToItem(0) }
         // Keep the channel window alive behind subtitle results. Recreating it on Back
         // resets the list and disposes the subtitle row before focus can return to it.
         val candidates = if (panel && live) rememberCatalogPages(model, item.source, "LIVE",
             category = category, query = dev.lumenara.catalog.searchable(channelQuery),
             pageSize = 80, columns = 1) else null
         LaunchedEffect(candidates) {
-            if (candidates != null) optionsState.scrollToItem(0)
+            if (candidates != null) optionsState.requestScrollToItem(0)
         }
         if (panel && !subtitleSearch.open) {
             LaunchedEffect(candidates, optionsState) {
@@ -450,7 +453,7 @@ internal fun Playback(
             }
             val categories by
                 remember(item.source) { model.repo.categories("LIVE", item.source) }
-                    .collectAsStateWithLifecycle(emptyList())
+                    .collectAsStateWithLifecycle(emptyList(), context = Dispatchers.Main.immediate)
             val close = remember { FocusRequester() }
             LaunchedEffect(Unit) {
                 withFrameNanos { }
@@ -458,7 +461,7 @@ internal fun Playback(
             }
             val mark by
                 remember(item.id) { model.repo.library.observeMark(item.id) }
-                    .collectAsStateWithLifecycle(null)
+                    .collectAsStateWithLifecycle(null, context = Dispatchers.Main.immediate)
             LazyColumn(
                 state = optionsState,
                 modifier = Modifier.align(Alignment.CenterEnd).width(400.dp).fillMaxHeight().background(LumenColors.surface1).testTag("player-options").padding(horizontal = Spacing.titleGap, vertical = Spacing.screenVertical)
@@ -713,9 +716,11 @@ internal fun androidx.compose.foundation.layout.BoxScope.SleepTimerCard(
 @androidx.annotation.OptIn(androidx.media3.common.util.UnstableApi::class)
 @Composable
 private fun Tracks(player: ExoPlayer?, tracks: Tracks, model: LibraryModel, item: Item) {
-    val scope = rememberCoroutineScope()
+    val scope = rememberCoroutineScope { Dispatchers.Main.immediate }
     var preferenceKey by remember(item.id) { mutableStateOf("") }
-    LaunchedEffect(item.id) { preferenceKey = model.repo.preferenceKey(item) }
+    LaunchedEffect(item.id) {
+        withContext(Dispatchers.Main.immediate) { preferenceKey = model.repo.preferenceKey(item) }
+    }
     if (player == null) return
     for (type in listOf(C.TRACK_TYPE_AUDIO, C.TRACK_TYPE_TEXT)) key(type) {
         val groups = tracks.groups.filter { it.type == type }
@@ -770,7 +775,7 @@ private fun Tracks(player: ExoPlayer?, tracks: Tracks, model: LibraryModel, item
                 entry.requestFocus()
             }, modifier = if (firstTrack) Modifier.focusRequester(first) else Modifier) { Text("Altyazıyı kapat") }
             if (type == C.TRACK_TYPE_AUDIO && firstTrack) {
-                LaunchedEffect(Unit) { expanded = false; entry.requestFocus() }
+                LaunchedEffect(Unit) { expanded = false; entry.requestFocusAfterLayout() }
             }
         }
     }

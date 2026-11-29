@@ -101,9 +101,9 @@ private val wp17DiagnosticsOptions = listOf(
 private fun Choice(model: LibraryModel, key: String, label: String,
     options: List<Wp17SettingOption>, default: String = options.first().id) {
     val current by remember(model.prefs, key, default) { model.prefs.choiceId(key, default) }
-        .collectAsStateWithLifecycle(default)
+        .collectAsStateWithLifecycle(default, context = Dispatchers.Main.immediate)
     val display = options.firstOrNull { it.id == current }?.let { stringResource(it.label) } ?: current
-    val scope = rememberCoroutineScope()
+    val scope = rememberCoroutineScope { Dispatchers.Main.immediate }
     ListRow(
         modifier = Modifier.semantics { text = AnnotatedString("$label · $display") },
         onClick = {
@@ -142,17 +142,17 @@ internal fun SettingsScreen(
     sourceFocus: FocusRequester,
     openSources: () -> Unit,
 ) {
-    val showAdult by model.prefs.showAdult.collectAsStateWithLifecycle(false)
-    val settingsScope = rememberCoroutineScope()
+    val showAdult by model.prefs.showAdult.collectAsStateWithLifecycle(false, context = Dispatchers.Main.immediate)
+    val settingsScope = rememberCoroutineScope { Dispatchers.Main.immediate }
     val context = LocalContext.current
-    val busy by model.busy.collectAsStateWithLifecycle()
-    val stage by model.importProgress.stage.collectAsStateWithLifecycle()
-    val notice by model.notice.collectAsStateWithLifecycle()
+    val busy by model.busy.collectAsStateWithLifecycle(context = Dispatchers.Main.immediate)
+    val stage by model.importProgress.stage.collectAsStateWithLifecycle(context = Dispatchers.Main.immediate)
+    val notice by model.notice.collectAsStateWithLifecycle(context = Dispatchers.Main.immediate)
     var token by remember { mutableStateOf("") }
     var configured by remember { mutableStateOf(model.repo.tmdbConfigured()) }
     var expert by rememberSaveable { mutableStateOf(false) }
-    val release by model.update.collectAsStateWithLifecycle()
-    val installation by UpdateInstaller.state.collectAsStateWithLifecycle()
+    val release by model.update.collectAsStateWithLifecycle(context = Dispatchers.Main.immediate)
+    val installation by UpdateInstaller.state.collectAsStateWithLifecycle(context = Dispatchers.Main.immediate)
     var awaitingInstallPermission by rememberSaveable { mutableStateOf(false) }
     val install: (Update) -> Unit = { info ->
         model.job("") { UpdateInstaller.install(context.applicationContext, info) }
@@ -179,15 +179,17 @@ internal fun SettingsScreen(
                 .onFailure { UpdateInstaller.failed("Kurulum onayı açılamadı: ${it.localizedMessage}") }
         }
     }
-    val configuredRepo by remember { model.prefs.text("github") }.collectAsStateWithLifecycle("")
+    val configuredRepo by remember { model.prefs.text("github") }.collectAsStateWithLifecycle("", context = Dispatchers.Main.immediate)
     var github by remember(configuredRepo) { mutableStateOf(configuredRepo) }
     var codecs by remember { mutableStateOf("") }
     var disk by remember { mutableLongStateOf(0) }
-    val log by remember { model.prefs.text("events") }.collectAsStateWithLifecycle("")
+    val log by remember { model.prefs.text("events") }.collectAsStateWithLifecycle("", context = Dispatchers.Main.immediate)
     var backupMode by remember { mutableStateOf<String?>(null) }
-    val hours by remember { model.prefs.text("hours", "12") }.collectAsStateWithLifecycle("12")
+    val hours by remember { model.prefs.text("hours", "12") }.collectAsStateWithLifecycle("12", context = Dispatchers.Main.immediate)
     LaunchedEffect(Unit) {
-        disk = withContext(Dispatchers.IO) { context.imageLoader.diskCache?.size ?: 0L }
+        withContext(Dispatchers.Main.immediate) {
+            disk = withContext(Dispatchers.IO) { context.imageLoader.diskCache?.size ?: 0L }
+        }
     }
     val export =
         rememberLauncherForActivityResult(ActivityResultContracts.CreateDocument("text/plain")) {
@@ -241,7 +243,7 @@ internal fun SettingsScreen(
     }
     LaunchedEffect(selectedGroup) {
         positioned = false
-        list.scrollToItem(returnEntry)
+        list.scrollToItemAfterLayout(returnEntry)
         positioned = true
     }
     Column(Modifier.fillMaxSize()) {

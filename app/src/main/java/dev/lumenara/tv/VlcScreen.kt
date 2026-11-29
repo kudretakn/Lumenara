@@ -24,13 +24,13 @@ import dev.lumenara.design.*
 import androidx.compose.ui.semantics.stateDescription
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.semantics
+import dev.lumenara.catalog.*
+import org.videolan.libvlc.MediaPlayer
+import org.videolan.libvlc.util.VLCVideoLayout
 import kotlinx.coroutines.flow.collect
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.flow.takeWhile
-import dev.lumenara.catalog.*
 import kotlinx.coroutines.*
-import org.videolan.libvlc.MediaPlayer
-import org.videolan.libvlc.util.VLCVideoLayout
 
 /** Only copied values cross from native playback into composition. */
 private data class VlcUiState(
@@ -68,13 +68,13 @@ internal fun VlcScreen(
     seriesCatalog: Wp14SeriesCatalog? = null,
 ) {
     val sleepCountdown = sleepTimerVersion.let { sleepTimer.showCountdown() }
-    val life by LocalLifecycleOwner.current.lifecycle.currentStateFlow.collectAsState()
+    val life by LocalLifecycleOwner.current.lifecycle.currentStateFlow.collectAsState(context = Dispatchers.Main.immediate)
     var panel by remember { mutableStateOf(false) }
     LaunchedEffect(sleepCountdown) { if (sleepCountdown) panel = false }
     val routeSession = remember { dev.lumenara.player.api.PlaybackSession() }
     val session = ownership ?: remember(item.id) { PlaybackOwnership(item.id, initial, routeSession) }
     val fullscreen = rememberFullscreenState(item)
-    val scope = rememberCoroutineScope()
+    val scope = rememberCoroutineScope { Dispatchers.Main.immediate }
     val episodeCatalog = seriesCatalog ?: rememberWp14SeriesCatalog(if (item.kind == "EPISODE") group else emptyList())
     val currentEpisodeCatalog by rememberUpdatedState(episodeCatalog)
     fun move(delta: Int) {
@@ -97,6 +97,7 @@ internal fun VlcScreen(
     val controller = remember(context, model) { Wp18VlcPlayback(context, model) }
     val outputGeneration = controller.outputGeneration
     var layout by remember(context, outputGeneration) { mutableStateOf<VLCVideoLayout?>(null) }
+    val publishLayout = rememberDeferredUiCallback<VLCVideoLayout>(context, outputGeneration) { layout = it }
     val player by controller::player
     val activeMediaId by controller::activeMediaId
     val currentItemId by rememberUpdatedState(item.id)
@@ -130,7 +131,9 @@ internal fun VlcScreen(
     var textTracks by remember(item.id) { mutableStateOf(emptyList<MediaPlayer.TrackDescription>()) }
     var languages by remember(item.id) { mutableStateOf(emptyMap<Int, String>()) }
     LaunchedEffect(item.id) {
-        preferenceKey = model.repo.preferenceKey(item)
+        withContext(Dispatchers.Main.immediate) ui@{
+            preferenceKey = model.repo.preferenceKey(item)
+        }
     }
     val nativePlaying by controller::nativePlaying
     val inputHasPlayed by controller::inputHasPlayed
@@ -175,36 +178,38 @@ internal fun VlcScreen(
         }
     }
     LaunchedEffect(context, subtitle?.uri, subtitle?.mimeType) {
-        val configuration = subtitle ?: run {
-            android.util.Log.d("LumenaraVlc", "subtitle resolve skipped: no subtitle")
-            return@LaunchedEffect
-        }
-        android.util.Log.d("LumenaraVlc", "subtitle resolve start scheme=${configuration.uri.scheme}")
-        var cached: java.io.File? = null
-        try {
-            slaveUri = if (configuration.uri.scheme == "content") withContext(Dispatchers.IO) {
-                val extension = when (configuration.mimeType) {
-                    androidx.media3.common.MimeTypes.TEXT_SSA -> ".ass"
-                    androidx.media3.common.MimeTypes.TEXT_VTT -> ".vtt"
-                    else -> ".srt"
-                }
-                val file = java.io.File.createTempFile("vlc-subtitle-", extension, context.cacheDir)
-                cached = file
-                context.contentResolver.openInputStream(configuration.uri).use { input ->
-                    requireNotNull(input) { "Subtitle content unavailable" }
-                    file.outputStream().use { output -> input.copyTo(output) }
-                }
-                android.net.Uri.fromFile(file)
-            } else configuration.uri
-            android.util.Log.d("LumenaraVlc", "subtitle resolve ready scheme=${slaveUri?.scheme}")
-            awaitCancellation()
-        } catch (e: CancellationException) {
-            throw e
-        } catch (e: Exception) {
-            android.util.Log.d("LumenaraVlc", "subtitle resolve failed scheme=${configuration.uri.scheme} cause=${e.javaClass.simpleName}")
-        } finally {
-            android.util.Log.d("LumenaraVlc", "subtitle resolve disposed cached=${cached != null}")
-            cached?.delete()
+        withContext(Dispatchers.Main.immediate) ui@{
+            val configuration = subtitle ?: run {
+                android.util.Log.d("LumenaraVlc", "subtitle resolve skipped: no subtitle")
+                return@ui
+            }
+            android.util.Log.d("LumenaraVlc", "subtitle resolve start scheme=${configuration.uri.scheme}")
+            var cached: java.io.File? = null
+            try {
+                slaveUri = if (configuration.uri.scheme == "content") withContext(Dispatchers.IO) {
+                    val extension = when (configuration.mimeType) {
+                        androidx.media3.common.MimeTypes.TEXT_SSA -> ".ass"
+                        androidx.media3.common.MimeTypes.TEXT_VTT -> ".vtt"
+                        else -> ".srt"
+                    }
+                    val file = java.io.File.createTempFile("vlc-subtitle-", extension, context.cacheDir)
+                    cached = file
+                    context.contentResolver.openInputStream(configuration.uri).use { input ->
+                        requireNotNull(input) { "Subtitle content unavailable" }
+                        file.outputStream().use { output -> input.copyTo(output) }
+                    }
+                    android.net.Uri.fromFile(file)
+                } else configuration.uri
+                android.util.Log.d("LumenaraVlc", "subtitle resolve ready scheme=${slaveUri?.scheme}")
+                awaitCancellation()
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: Exception) {
+                android.util.Log.d("LumenaraVlc", "subtitle resolve failed scheme=${configuration.uri.scheme} cause=${e.javaClass.simpleName}")
+            } finally {
+                android.util.Log.d("LumenaraVlc", "subtitle resolve disposed cached=${cached != null}")
+                cached?.delete()
+            }
         }
     }
     fun refreshSlave(p: MediaPlayer) {
@@ -291,62 +296,65 @@ internal fun VlcScreen(
     }
     val trackSignatures = remember(subtitlePlayer, inputGeneration) { arrayOf("", "") }
     LaunchedEffect(subtitlePlayer, inputGeneration, subtitle?.uri, trackRevision) {
-        val p = subtitlePlayer ?: return@LaunchedEffect
-        val key = model.repo.preferenceKey(item)
-        withContext(Dispatchers.Main.immediate) {
-            requireMainThread()
-            if (p !== player || inputGeneration != mediaGeneration) return@withContext
-            frameRate = p.currentVideoTrack?.takeIf { it.frameRateNum > 0 && it.frameRateDen > 0 }
-                ?.let { it.frameRateNum.toFloat() / it.frameRateDen }
-            val audio = p.audioTracks?.toList().orEmpty()
-            val text = p.spuTracks?.toList().orEmpty()
-            val currentAudio = audio.joinToString { "${it.id}:${it.name}" }
-            val currentText = text.joinToString { "${it.id}:${it.name}" }
-            val audioChanged = currentAudio != trackSignatures[0]
-            if (audioChanged || currentText != trackSignatures[1] || frameRate == null) {
-                audioTracks = audio
-                textTracks = text
-                val media = p.media
-                try {
-                    languages = (0 until (media?.trackCount ?: 0)).mapNotNull { index ->
-                        media?.getTrack(index)?.let { track -> track.id to track.language.orEmpty() }
-                    }.toMap()
-                } finally { media?.release() }
-                val savedAudio = model.prefs.playbackChoice("audio", key)
-                val savedText = model.prefs.playbackChoice("text", key)
-                ensureActive()
-                if (p !== player || p.isReleased || inputGeneration != mediaGeneration) return@withContext
-                trackSignatures[0] = currentAudio
-                trackSignatures[1] = currentText
-                val chosenAudio = audio.filter { trackPreferenceRank(savedAudio, languages[it.id], it.id.toString()) < 2 }
-                    .minByOrNull { trackPreferenceRank(savedAudio, languages[it.id], it.id.toString()) }
-                    ?: audio.firstOrNull { isTurkish(languages[it.id]) || it.name.contains("Turkish", true) || it.name.contains("Türkçe", true) }
-                    ?: audio.firstOrNull { it.id >= 0 }
-                // A subtitle ES change must not reapply the audio default.
-                if (audioChanged) chosenAudio?.let { if (p.audioTrack != it.id) p.setAudioTrack(it.id) }
-                val dubbed = productionName(item.title, item.year).version == AudioVersion.DUBBED ||
-                    chosenAudio?.let { isTurkish(languages[it.id]) || it.name.contains("Turkish", true) || it.name.contains("Türkçe", true) } == true
-                // An explicitly attached subtitle takes precedence over automatic language defaults.
-                if (currentSubtitle == null) {
-                    if (subtitlesDisabled(savedText, turkishAudio = dubbed, dubbed = false)) {
-                        if (p.spuTrack != -1) p.setSpuTrack(-1)
-                    } else {
-                        val chosenText = text.filter { trackPreferenceRank(savedText, languages[it.id], it.id.toString()) < 2 }
-                            .minByOrNull { trackPreferenceRank(savedText, languages[it.id], it.id.toString()) }
-                            ?: text.firstOrNull { isTurkish(languages[it.id]) || it.name.contains("Türkçe", true) || it.name.contains("Turkish", true) }
-                        val id = chosenText?.id ?: -1
-                        if (p.spuTrack != id) p.setSpuTrack(id)
+        withContext(Dispatchers.Main.immediate) ui@{
+            val p = subtitlePlayer ?: return@ui
+            val key = model.repo.preferenceKey(item)
+            withContext(Dispatchers.Main.immediate) {
+                requireMainThread()
+                if (p !== player || inputGeneration != mediaGeneration) return@withContext
+                frameRate = p.currentVideoTrack?.takeIf { it.frameRateNum > 0 && it.frameRateDen > 0 }
+                    ?.let { it.frameRateNum.toFloat() / it.frameRateDen }
+                val audio = p.audioTracks?.toList().orEmpty()
+                val text = p.spuTracks?.toList().orEmpty()
+                val currentAudio = audio.joinToString { "${it.id}:${it.name}" }
+                val currentText = text.joinToString { "${it.id}:${it.name}" }
+                val audioChanged = currentAudio != trackSignatures[0]
+                if (audioChanged || currentText != trackSignatures[1] || frameRate == null) {
+                    audioTracks = audio
+                    textTracks = text
+                    val media = p.media
+                    try {
+                        languages = (0 until (media?.trackCount ?: 0)).mapNotNull { index ->
+                            media?.getTrack(index)?.let { track -> track.id to track.language.orEmpty() }
+                        }.toMap()
+                    } finally { media?.release() }
+                    val savedAudio = model.prefs.playbackChoice("audio", key)
+                    val savedText = model.prefs.playbackChoice("text", key)
+                    ensureActive()
+                    if (p !== player || p.isReleased || inputGeneration != mediaGeneration) return@withContext
+                    trackSignatures[0] = currentAudio
+                    trackSignatures[1] = currentText
+                    val chosenAudio = audio.filter { trackPreferenceRank(savedAudio, languages[it.id], it.id.toString()) < 2 }
+                        .minByOrNull { trackPreferenceRank(savedAudio, languages[it.id], it.id.toString()) }
+                        ?: audio.firstOrNull { isTurkish(languages[it.id]) || it.name.contains("Turkish", true) || it.name.contains("Türkçe", true) }
+                        ?: audio.firstOrNull { it.id >= 0 }
+                    // A subtitle ES change must not reapply the audio default.
+                    if (audioChanged) chosenAudio?.let { if (p.audioTrack != it.id) p.setAudioTrack(it.id) }
+                    val dubbed = productionName(item.title, item.year).version == AudioVersion.DUBBED ||
+                        chosenAudio?.let { isTurkish(languages[it.id]) || it.name.contains("Turkish", true) || it.name.contains("Türkçe", true) } == true
+                    // An explicitly attached subtitle takes precedence over automatic language defaults.
+                    if (currentSubtitle == null) {
+                        if (subtitlesDisabled(savedText, turkishAudio = dubbed, dubbed = false)) {
+                            if (p.spuTrack != -1) p.setSpuTrack(-1)
+                        } else {
+                            val chosenText = text.filter { trackPreferenceRank(savedText, languages[it.id], it.id.toString()) < 2 }
+                                .minByOrNull { trackPreferenceRank(savedText, languages[it.id], it.id.toString()) }
+                                ?: text.firstOrNull { isTurkish(languages[it.id]) || it.name.contains("Türkçe", true) || it.name.contains("Turkish", true) }
+                            val id = chosenText?.id ?: -1
+                            if (p.spuTrack != id) p.setSpuTrack(id)
+                        }
                     }
                 }
+                activeSubtitle = attached != null && slaveTrack != null && p.spuTrack == slaveTrack
+                if (currentUiVisible) refreshCurrentUi(p)
             }
-            activeSubtitle = attached != null && slaveTrack != null && p.spuTrack == slaveTrack
-            if (currentUiVisible) refreshCurrentUi(p)
         }
     }
     LaunchedEffect(subtitleSearch.open, layout, panel, fullscreen.guide, fullscreen.finished, player, retry.generation, retry.reconnecting, sleepCountdown) {
         withContext(Dispatchers.Main.immediate) {
             requireMainThread()
             if (layout != null && !subtitleSearch.open && !panel && !fullscreen.guide && !fullscreen.finished && !sleepCountdown) {
+                withFrameNanos { }
                 if (!composeView.hasFocus()) composeView.requestFocus()
                 val initialGranted = focus.requestFocus()
                 android.util.Log.d("LumenaraFocus", "VLC trigger=layout/panel/fullscreen/retry initialGranted=$initialGranted viewHasFocus=${composeView.hasFocus()}")
@@ -412,7 +420,7 @@ internal fun VlcScreen(
                         descendantFocusability = android.view.ViewGroup.FOCUS_BLOCK_DESCENDANTS
                         isFocusable = false
                         isFocusableInTouchMode = false
-                    }.also { layout = it }
+                    }.also(publishLayout)
                 },
                 update = {
                     requireMainThread()
@@ -436,7 +444,7 @@ internal fun VlcScreen(
             onSleepTimerChanged()
         }
         val optionsState = rememberLazyListState()
-        LaunchedEffect(panel) { if (!panel) optionsState.scrollToItem(0) }
+        LaunchedEffect(panel) { if (!panel) optionsState.requestScrollToItem(0) }
         if (panel && !subtitleSearch.open) {
             val first = remember { FocusRequester() }
             var audioExpanded by remember { mutableStateOf(false) }

@@ -22,6 +22,7 @@ import androidx.tv.material3.Text
 import dev.lumenara.design.LumenColors
 import dev.lumenara.catalog.*
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.Dispatchers
 
 private tailrec fun Context.activity(): Activity? = when (this) {
     is Activity -> this
@@ -41,7 +42,7 @@ private fun View.videoSurface(): SurfaceView? {
 @Composable
 internal fun FrameRateMatch(model: LibraryModel, kind: String, frameRate: Float?, output: View?, active: Boolean = true) {
     val setting by remember { model.prefs.text("frame_rate", FRAME_RATE_DEFAULT) }
-        .collectAsStateWithLifecycle(null)
+        .collectAsStateWithLifecycle(null, context = Dispatchers.Main.immediate)
     val window = LocalContext.current.activity()?.window ?: return
     var adjusting by remember { mutableStateOf(false) }
     val enabled = active && setting?.let { shouldMatchFrameRate(it, kind) } == true

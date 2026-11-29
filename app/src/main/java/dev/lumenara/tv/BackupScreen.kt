@@ -105,7 +105,7 @@ internal object BackupFiles {
 @Composable
 internal fun BackupScreen(model: LibraryModel, restore: Boolean, finishLabel: String = "Ayarlara dön", finish: () -> Unit) {
     val context = LocalContext.current
-    val scope = rememberCoroutineScope()
+    val scope = rememberCoroutineScope { Dispatchers.Main.immediate }
     val first = remember { FocusRequester() }
     var password by remember { mutableStateOf("") }
     var repeatPassword by remember { mutableStateOf("") }
@@ -119,10 +119,10 @@ internal fun BackupScreen(model: LibraryModel, restore: Boolean, finishLabel: St
     var completed by remember { mutableStateOf(false) }
     var localBackups by remember { mutableStateOf(emptyList<LocalBackup>()) }
     var storageAction by remember { mutableStateOf("save") }
-    val modelBusy by model.busy.collectAsState()
+    val modelBusy by model.busy.collectAsState(context = Dispatchers.Main.immediate)
     val available = !busy && !modelBusy
     BackHandler { if (!busy) finish() }
-    LaunchedEffect(Unit) { first.requestFocus() }
+    LaunchedEffect(Unit) { first.requestFocusAfterLayout() }
 
     fun run(action: suspend () -> Unit) {
         if (busy || modelBusy) return
@@ -290,18 +290,20 @@ private fun BackupPhonePanel(bytes: ByteArray, filename: String) {
     var session by remember { mutableStateOf<PairSession?>(null) }
     var status by remember { mutableStateOf("Yerel indirme oturumu açılıyor…") }
     val owner = androidx.lifecycle.compose.LocalLifecycleOwner.current
-    val lifecycle by owner.lifecycle.currentStateFlow.collectAsState()
+    val lifecycle by owner.lifecycle.currentStateFlow.collectAsState(context = Dispatchers.Main.immediate)
     LaunchedEffect(bytes, lifecycle) {
-        if (!lifecycle.isAtLeast(androidx.lifecycle.Lifecycle.State.RESUMED)) return@LaunchedEffect
-        var opened: PairSession? = null
-        try {
-            val active = withContext(Dispatchers.IO) { PairSession.create(context).also { opened = it } }
-            session = active
-            val sent = withContext(Dispatchers.IO) { active.sendBackup(bytes, filename) }
-            status = if (sent) "Yedek telefona gönderildi." else "Oturum kapandı. Yeni kod için ekranı yeniden açın."
-        } catch (e: CancellationException) { throw e }
-        catch (_: Exception) { status = "İndirme açılamadı. TV ve telefonu aynı yerel ağa bağlayın." }
-        finally { opened?.close(); session = null }
+        withContext(Dispatchers.Main.immediate) ui@{
+            if (!lifecycle.isAtLeast(androidx.lifecycle.Lifecycle.State.RESUMED)) return@ui
+            var opened: PairSession? = null
+            try {
+                val active = withContext(Dispatchers.IO) { PairSession.create(context).also { opened = it } }
+                session = active
+                val sent = withContext(Dispatchers.IO) { active.sendBackup(bytes, filename) }
+                status = if (sent) "Yedek telefona gönderildi." else "Oturum kapandı. Yeni kod için ekranı yeniden açın."
+            } catch (e: CancellationException) { throw e }
+            catch (_: Exception) { status = "İndirme açılamadı. TV ve telefonu aynı yerel ağa bağlayın." }
+            finally { opened?.close(); session = null }
+        }
     }
     // Closing the socket also interrupts a blocking accept/read when leaving the screen.
     DisposableEffect(lifecycle) { onDispose { session?.close() } }

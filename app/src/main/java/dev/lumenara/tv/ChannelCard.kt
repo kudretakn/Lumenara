@@ -14,7 +14,6 @@ import androidx.compose.ui.focus.focusRequester
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.layout.ContentScale
-import androidx.compose.ui.layout.onSizeChanged
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.unit.IntSize
 import coil.compose.AsyncImage
@@ -26,6 +25,7 @@ import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.tv.material3.Text
 import dev.lumenara.data.Item
 import dev.lumenara.design.*
+import kotlinx.coroutines.Dispatchers
 
 /** Collected only by composed channel cards/rows, never for the whole catalog. */
 @Composable
@@ -37,7 +37,7 @@ internal fun liveProgrammes(
 ): List<dev.lumenara.data.Slot> {
     val slots by remember(model.repo, item.source, item.id) {
         model.repo.cardProgrammes(item.source, item.id)
-    }.collectAsStateWithLifecycle(emptyList())
+    }.collectAsStateWithLifecycle(emptyList(), context = Dispatchers.Main.immediate)
     return remember(slots, now, horizon) {
         slots.filter { it.end > now && it.start < now + horizon }.take(160)
     }
@@ -133,7 +133,7 @@ internal fun ChannelCard(
         }
         return
     }
-    val logo by produceState<String?>(null, row.id, row.logo) { value = item?.let { model.repo.poster(it) } }
+    val logo by produceUiState<String?>(null, row.id, row.logo) { value = item?.let { model.repo.poster(it) } }
     Column(modifier, verticalArrangement = Arrangement.spacedBy(Spacing.unit)) {
         FocusCard(
             onClick = { item?.let { focus(it); restoreFocus = true; play() } },
@@ -179,7 +179,7 @@ internal fun ChannelLogo(model: LibraryModel, item: Item, logo: String?, modifie
     compact: Boolean = false, allowHttp: Boolean? = null, decodeSize: Int = 0) {
     val context = LocalContext.current
     val permitted = allowHttp ?: run {
-        val sources by model.sources.collectAsStateWithLifecycle()
+        val sources by model.sources.collectAsStateWithLifecycle(context = Dispatchers.Main.immediate)
         sources?.firstOrNull { it.id == item.source }?.allowHttp == true
     }
     val measured = if (decodeSize > 0) null else remember { mutableStateOf(IntSize.Zero) }
@@ -196,7 +196,7 @@ internal fun ChannelLogo(model: LibraryModel, item: Item, logo: String?, modifie
         else item.title.trim().split(Regex("\\s+")).take(2).joinToString(" ")
     }
     val tone = channelTones[Math.floorMod(item.title.hashCode(), channelTones.size)]
-    Box((if (decodeSize > 0) modifier else modifier.onSizeChanged { measured?.value = it }).clip(RoundedCornerShape(Radii.channelLogo))
+    Box((if (decodeSize > 0) modifier else modifier.onSizeChangedAfterLayout { measured?.value = it }).clip(RoundedCornerShape(Radii.channelLogo))
         .background(if (loaded) LumenColors.surface3 else tone), contentAlignment = Alignment.Center) {
         if (!loaded) Text(fallback,
             Modifier.fillMaxWidth(.85f), style = LumenType.label,

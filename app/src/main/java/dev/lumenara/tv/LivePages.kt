@@ -6,6 +6,7 @@ import dev.lumenara.data.LiveCursor
 import dev.lumenara.data.LiveWindowCursor
 import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.flow.first
+import kotlinx.coroutines.Dispatchers
 
 internal const val LIVE_GRID_COLUMNS = 4
 internal const val LIVE_PAGE_SIZE = LIVE_GRID_COLUMNS * 7
@@ -37,7 +38,7 @@ internal suspend fun liveNeighbor(model: LibraryModel, item: Item, group: LiveCh
 @Composable
 internal fun rememberLivePages(model: LibraryModel, source: String, category: String = "",
     query: String = "", shelf: String = "", returnId: String? = null): LivePages {
-    val hidden by remember(model.repo) { model.repo.hidden }.collectAsState(initial = null)
+    val hidden by remember(model.repo) { model.repo.hidden }.collectAsState(initial = null, context = Dispatchers.Main.immediate)
     val state = remember(source, category, query, shelf, hidden) { LivePages(source, category, query, shelf) }
     val restored = remember { booleanArrayOf(false) }
     val restore = remember(state) {
