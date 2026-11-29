@@ -10,12 +10,13 @@ import androidx.compose.ui.layout.onGloballyPositioned
 /** One entry per composed image surface, including unresolved addresses. Never stores an ID/URL. */
 internal class Wp05HubDraw {
     class Image {
-        var bounds by mutableStateOf(Rect.Zero)
+        // Geometry is consumed by draw on the same thread; it needs no snapshot writes.
+        var bounds = Rect.Zero
         var terminalDrawn by mutableStateOf(false)
     }
     private val images = mutableStateListOf<Image>()
     private val reported = mutableSetOf<String>()
-    var viewport by mutableStateOf(Rect.Zero)
+    var viewport = Rect.Zero
     fun add(image: Image) { images.add(image) }
     fun remove(image: Image) { images.remove(image) }
     fun onDraw(rowsReady: Boolean, countsReady: Boolean, focusReady: Boolean, emit: (String) -> Unit) {
@@ -41,6 +42,7 @@ internal fun Modifier.wp05HubImageDraw(identity: Any?, terminal: Boolean): Modif
     val hub = LocalWp05HubDraw.current ?: return this
     val image = remember(hub) { Wp05HubDraw.Image() }
     val previousIdentity = remember(hub) { arrayOf(identity) }
+    val publishDraw = rememberDeferredUiCallback<Boolean>(image, identity) { image.terminalDrawn = it }
     DisposableEffect(hub, image) {
         hub.add(image)
         onDispose { hub.remove(image) }
@@ -52,7 +54,7 @@ internal fun Modifier.wp05HubImageDraw(identity: Any?, terminal: Boolean): Modif
     }
     return onGloballyPositioned { image.bounds = it.boundsInWindow() }.drawWithContent {
         drawContent()
-        image.terminalDrawn = terminal
+        publishDraw(terminal)
     }
 }
 
@@ -68,13 +70,13 @@ internal suspend fun wp05ResolveHubImage(
 /** Key the state holder as well as the producer: produceState keys alone retain the old value. */
 @Composable
 internal fun wp05ResolvedHubImage(vararg identity: Any?, resolve: suspend () -> Wp05HubImage): Wp05HubImage? =
-    key(identity.toList()) { produceState<Wp05HubImage?>(null) { value = resolve() }.value }
+    key(identity.toList()) { produceUiState<Wp05HubImage?>(null) { value = resolve() }.value }
 
 @Composable
 internal fun Wp05PosterImage(item: dev.lumenara.data.Item, resolve: suspend () -> String?,
     content: @Composable (String?) -> Unit) {
     key(item.id, item.logo) {
-        val address by produceState<String?>(null) { value = resolve() }
+        val address by produceUiState<String?>(null) { value = resolve() }
         content(address)
     }
 }

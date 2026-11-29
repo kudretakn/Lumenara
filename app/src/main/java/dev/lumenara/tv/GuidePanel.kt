@@ -10,9 +10,10 @@ import androidx.tv.material3.*
 import dev.lumenara.design.LumenColors
 import dev.lumenara.catalog.searchable
 import dev.lumenara.data.*
-import kotlinx.coroutines.flow.collect
 import java.time.*
 import java.time.format.DateTimeFormatter
+import kotlinx.coroutines.flow.collect
+import kotlinx.coroutines.Dispatchers
 
 @Composable
 internal fun GuidePanel(model: LibraryModel, channel: Item, playReplay: (Item) -> Unit) {
@@ -22,7 +23,7 @@ internal fun GuidePanel(model: LibraryModel, channel: Item, playReplay: (Item) -
     var channelQuery by remember { mutableStateOf("") }
     val mapping by
         remember(channel.id) { model.repo.guide.mapping(channel.id) }
-            .collectAsStateWithLifecycle(null)
+            .collectAsStateWithLifecycle(null, context = Dispatchers.Main.immediate)
     var now by remember { mutableLongStateOf(System.currentTimeMillis()) }
     LaunchedEffect(Unit) {
         wallClockTicks(60_000).collect { now = it }
@@ -40,7 +41,7 @@ internal fun GuidePanel(model: LibraryModel, channel: Item, playReplay: (Item) -
                     mapping?.feed.orEmpty(),
                 )
             }
-            .collectAsStateWithLifecycle(emptyList())
+            .collectAsStateWithLifecycle(emptyList(), context = Dispatchers.Main.immediate)
     Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
         Text("Yayın rehberi", fontSize = 18.sp)
         Button(onClick = { mappingOpen = !mappingOpen }) {
@@ -52,7 +53,7 @@ internal fun GuidePanel(model: LibraryModel, channel: Item, playReplay: (Item) -
                 remember(channelQuery, channel.source) {
                         model.repo.guide.names(channel.source, searchable(channelQuery))
                     }
-                    .collectAsStateWithLifecycle(emptyList())
+                    .collectAsStateWithLifecycle(emptyList(), context = Dispatchers.Main.immediate)
             LazyRow(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
                 item {
                     Button(

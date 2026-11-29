@@ -19,14 +19,16 @@ import androidx.tv.material3.*
 import dev.lumenara.data.*
 import dev.lumenara.catalog.exactChannelIndex
 import dev.lumenara.catalog.searchable
+import kotlinx.coroutines.withContext
+import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.flow.first
 
 @Composable
 internal fun LibraryScreen(model: LibraryModel = viewModel(), onFirstDraw: () -> Unit = {}) {
-    val sources by model.sources.collectAsStateWithLifecycle()
-    val startInSetup by model.startInSetup.collectAsStateWithLifecycle()
-    val startupState by model.startupState.collectAsStateWithLifecycle()
+    val sources by model.sources.collectAsStateWithLifecycle(context = Dispatchers.Main.immediate)
+    val startInSetup by model.startInSetup.collectAsStateWithLifecycle(context = Dispatchers.Main.immediate)
+    val startupState by model.startupState.collectAsStateWithLifecycle(context = Dispatchers.Main.immediate)
     val launchPending = sources == null || startInSetup == null
     var slowLaunch by remember(model) { mutableStateOf(false) }
     LaunchedEffect(model, launchPending) {
@@ -91,10 +93,10 @@ internal fun LibraryScreen(model: LibraryModel = viewModel(), onFirstDraw: () ->
     var returnToChannel by remember { mutableStateOf<String?>(null) }
     var siblings by remember { mutableStateOf(emptyList<Item>()) }
     val pages = androidx.compose.runtime.saveable.rememberSaveableStateHolder()
-    val request by model.remoteSearch.collectAsStateWithLifecycle()
+    val request by model.remoteSearch.collectAsStateWithLifecycle(context = Dispatchers.Main.immediate)
     val open: (Item) -> Unit = { detail = it }
     var launchPosition by remember { mutableLongStateOf(-1) }
-    val playbackScope = rememberCoroutineScope()
+    val playbackScope = rememberCoroutineScope { Dispatchers.Main.immediate }
     var playJob by remember { mutableStateOf<kotlinx.coroutines.Job?>(null) }
     val play: (Item, List<Item>) -> Unit = { item, group ->
         Perf.mark("channel")
@@ -114,31 +116,33 @@ internal fun LibraryScreen(model: LibraryModel = viewModel(), onFirstDraw: () ->
             catch (_: Exception) { model.notice.value = "Seçilen sürüm açılamadı." }
         }
     }
-    val searchIntent by model.searchIntent.collectAsStateWithLifecycle()
+    val searchIntent by model.searchIntent.collectAsStateWithLifecycle(context = Dispatchers.Main.immediate)
     LaunchedEffect(searchIntent) {
-        val pending = searchIntent ?: return@LaunchedEffect
-        val (id, search) = pending
-        playJob?.cancel()
-        playing = null
-        detail = null
-        if (search.playFromSearch) {
-            try {
-                val channel = uniqueSearchChannel(model, search.query)
-                if (channel != null) {
-                    savedSection = LibraryRoute.Live.id
-                    play(channel, LiveChannelGroup(listOf(channel), channel.source))
-                    model.searchIntent.compareAndSet(pending, null)
-                    return@LaunchedEffect
+        withContext(Dispatchers.Main.immediate) ui@{
+            val pending = searchIntent ?: return@ui
+            val (id, search) = pending
+            playJob?.cancel()
+            playing = null
+            detail = null
+            if (search.playFromSearch) {
+                try {
+                    val channel = uniqueSearchChannel(model, search.query)
+                    if (channel != null) {
+                        savedSection = LibraryRoute.Live.id
+                        play(channel, LiveChannelGroup(listOf(channel), channel.source))
+                        model.searchIntent.compareAndSet(pending, null)
+                        return@ui
+                    }
+                } catch (e: kotlinx.coroutines.CancellationException) {
+                    throw e
+                } catch (_: Exception) {
+                    // Fall back to the search screen if catalog lookup fails.
                 }
-            } catch (e: kotlinx.coroutines.CancellationException) {
-                throw e
-            } catch (_: Exception) {
-                // Fall back to the search screen if catalog lookup fails.
             }
+            savedSection = LibraryRoute.Search.id
+            model.searchPrefill.value = id to search.query
+            model.searchIntent.compareAndSet(pending, null)
         }
-        savedSection = LibraryRoute.Search.id
-        model.searchPrefill.value = id to search.query
-        model.searchIntent.compareAndSet(pending, null)
     }
     LaunchedEffect(request) {
         if (request > 0) {
@@ -148,26 +152,28 @@ internal fun LibraryScreen(model: LibraryModel = viewModel(), onFirstDraw: () ->
         }
     }
     var launchSerial by remember { mutableIntStateOf(0) }
-    val watchNextRequest by model.watchNextPlayback.collectAsStateWithLifecycle()
+    val watchNextRequest by model.watchNextPlayback.collectAsStateWithLifecycle(context = Dispatchers.Main.immediate)
     LaunchedEffect(watchNextRequest) {
-        val target = watchNextRequest ?: return@LaunchedEffect
-        playJob?.cancel()
-        try {
-            val row = model.repo.library.item(model.repo.library.redirectedId(target.itemId) ?: target.itemId)
-            val hidden = model.repo.hidden.first()
-            if (row != null && row.kind in listOf("MOVIE", "EPISODE") && row.category !in hidden) {
-                val chosen = model.repo.selectedVersion(row)
-                check(chosen.category !in hidden)
-                siblings = if (chosen.kind == "EPISODE")
-                    model.repo.episodeSnapshot(chosen.parent).seriesOrder() else emptyList()
-                detail = null
-                launchPosition = target.position
-                launchSerial++
-                playing = chosen
-            } else model.notice.value = "İçerik artık bulunamıyor."
-        } catch (e: kotlinx.coroutines.CancellationException) { throw e }
-        catch (_: Exception) { model.notice.value = "İçerik oynatılamadı." }
-        finally { model.watchNextPlayback.compareAndSet(target, null) }
+        withContext(Dispatchers.Main.immediate) ui@{
+            val target = watchNextRequest ?: return@ui
+            playJob?.cancel()
+            try {
+                val row = model.repo.library.item(model.repo.library.redirectedId(target.itemId) ?: target.itemId)
+                val hidden = model.repo.hidden.first()
+                if (row != null && row.kind in listOf("MOVIE", "EPISODE") && row.category !in hidden) {
+                    val chosen = model.repo.selectedVersion(row)
+                    check(chosen.category !in hidden)
+                    siblings = if (chosen.kind == "EPISODE")
+                        model.repo.episodeSnapshot(chosen.parent).seriesOrder() else emptyList()
+                    detail = null
+                    launchPosition = target.position
+                    launchSerial++
+                    playing = chosen
+                } else model.notice.value = "İçerik artık bulunamıyor."
+            } catch (e: kotlinx.coroutines.CancellationException) { throw e }
+            catch (_: Exception) { model.notice.value = "İçerik oynatılamadı." }
+            finally { model.watchNextPlayback.compareAndSet(target, null) }
+        }
     }
     val item = playing
     val sleepTimer = remember { dev.lumenara.catalog.SleepTimer() }

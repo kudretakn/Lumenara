@@ -21,13 +21,13 @@ import dev.lumenara.catalog.languageName
 import dev.lumenara.data.*
 import dev.lumenara.design.*
 import java.io.File
-import kotlinx.coroutines.CancellationException
-import kotlinx.coroutines.Dispatchers
-import kotlinx.coroutines.withContext
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.focus.focusProperties
 import androidx.compose.ui.focus.focusRequester
+import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.withContext
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.flow.first
@@ -89,16 +89,18 @@ internal fun Subtitles(attach: (MediaItem.SubtitleConfiguration?) -> Unit) {
 @Composable
 internal fun VersionChoice(model: LibraryModel, item: Item,
                            selected: (Item) -> Unit = {}) {
-    val scope = rememberCoroutineScope()
+    val scope = rememberCoroutineScope { Dispatchers.Main.immediate }
     var choices by remember(item.id) { mutableStateOf(emptyList<Item>()) }
     var chosen by remember(item.id) { mutableStateOf("") }
     var message by remember(item.id) { mutableStateOf("") }
     LaunchedEffect(item.id) {
-        try {
-            choices = model.repo.versions(item)
-            chosen = model.repo.production(model.repo.selectedVersion(item)).id
-        } catch (e: CancellationException) { throw e }
-        catch (_: Exception) { message = "Sürüm bilgisi alınamadı." }
+        withContext(Dispatchers.Main.immediate) {
+            try {
+                choices = model.repo.versions(item)
+                chosen = model.repo.production(model.repo.selectedVersion(item)).id
+            } catch (e: CancellationException) { throw e }
+            catch (_: Exception) { message = "Sürüm bilgisi alınamadı." }
+        }
     }
     if (choices.size > 1) Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
         Text("Dublaj / Altyazılı")
@@ -218,14 +220,16 @@ internal fun rememberSubtitleSearchState(
     status: (String) -> Unit = {},
     attach: (MediaItem.SubtitleConfiguration) -> Unit,
 ): SubtitleSearchState = key(model, item.id) {
-    val scope = rememberCoroutineScope()
+    val scope = rememberCoroutineScope { Dispatchers.Main.immediate }
     val currentStatus by rememberUpdatedState(status)
     val currentAttach by rememberUpdatedState(attach)
     val state = remember(model, item.id) {
         SubtitleSearchState(model, item, scope, { currentStatus(it) }, { currentAttach(it) })
     }
     LaunchedEffect(state) {
-        state.remaining = model.prefs.text("subtitle_remaining").first().toIntOrNull()
+        withContext(Dispatchers.Main.immediate) {
+            state.remaining = model.prefs.text("subtitle_remaining").first().toIntOrNull()
+        }
     }
     state
 }
@@ -251,7 +255,7 @@ internal fun SubtitleResults(state: SubtitleSearchState, panel: Boolean, playerF
             withFrameNanos { }
             if (panel) {
                 snapshotFlow { state.searchAttached }.first { it }
-                state.searchFocus.requestFocus()
+                state.searchFocus.requestFocusAfterLayout()
             } else playerFocus.requestFocus()
             state.restore = false
         }
@@ -263,7 +267,7 @@ internal fun SubtitleResults(state: SubtitleSearchState, panel: Boolean, playerF
     val list = rememberLazyListState()
     LaunchedEffect(state.results, state.loading) {
         if (!state.loading && state.results.isNotEmpty()) {
-            list.scrollToItem(1)
+            list.scrollToItemAfterLayout(1)
             withFrameNanos { }
             first.requestFocus()
         } else {
@@ -318,9 +322,13 @@ internal fun SubtitleKeys(model: LibraryModel) {
     val fields = listOf("opensubtitles_key" to "OpenSubtitles API anahtarı", "opensubtitles_user" to "OpenSubtitles kullanıcı adı",
         "opensubtitles_password" to "OpenSubtitles parola", "subdl_key" to "Subdl API anahtarı")
     val values = remember { mutableStateMapOf<String, String>() }
-    val scope = rememberCoroutineScope()
+    val scope = rememberCoroutineScope { Dispatchers.Main.immediate }
     var message by remember { mutableStateOf("") }
-    LaunchedEffect(Unit) { fields.forEach { values[it.first] = model.prefs.secret(it.first) } }
+    LaunchedEffect(Unit) {
+        withContext(Dispatchers.Main.immediate) {
+            fields.forEach { values[it.first] = model.prefs.secret(it.first) }
+        }
+    }
     Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
         Text("İnternetten altyazı")
         if (model.repo.subtitles.hasBuiltInOpenKey) Text("Yerleşik OpenSubtitles anahtarı var; alan boşsa o kullanılır.")
