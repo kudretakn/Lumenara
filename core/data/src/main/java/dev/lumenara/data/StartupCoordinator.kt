@@ -7,7 +7,9 @@ import kotlinx.coroutines.flow.asStateFlow
 /** Process-owned startup. Cancellation of a screen/worker must not interrupt recovery. */
 class StartupCoordinator(load: suspend () -> Repository) {
     private val readiness = Wp07StartupReadiness(
-        CoroutineScope(SupervisorJob() + Dispatchers.IO), load)
+        CoroutineScope(SupervisorJob() + Dispatchers.IO)) {
+            StartupPerf.measure("startup_coordinator_load") { load() }
+        }
     val state = readiness.state
     val readyOrNull: Repository? get() = readiness.readyOrNull
     suspend fun awaitReady(): Repository = readiness.awaitReady()

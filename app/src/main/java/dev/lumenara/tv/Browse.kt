@@ -127,7 +127,9 @@ private fun HubChannelShelf(
             val current = programmes[item.id]
             val logo = wp05ResolvedHubImage(item.id, item.logo) {
                 model.awaitFirstDraw()
-                Wp05HubImage(model.repo.poster(item))
+                s36ResolveArtwork(S36ArtworkSurface.CHANNEL, android.os.SystemClock::elapsedRealtime, Perf::duration) {
+                    Wp05HubImage(model.repo.poster(item))
+                }
             }
             val latestPlay by rememberUpdatedState(play)
             val latestRows by rememberUpdatedState(rows)
@@ -178,7 +180,9 @@ private fun HubResumeShelf(model: LibraryModel, rows: List<Item>, open: (Item) -
             val backdrop = wp05ResolvedHubImage(item.id, item.backdrop, item.logo) {
                 model.awaitFirstDraw()
                 // Listing backdrops can be absent even when a provider poster is available.
-                wp05ResolveHubImage({ model.repo.backdrop(item) }, { model.repo.poster(item) })
+                s36ResolveArtwork(S36ArtworkSurface.RESUME, android.os.SystemClock::elapsedRealtime, Perf::duration) {
+                    wp05ResolveHubImage({ model.repo.backdrop(item) }, { model.repo.poster(item) })
+                }
             }
             val episode = continuing?.seriesEpisode()
             val remaining = mark?.takeIf { it.duration > 0 }?.let {
@@ -248,7 +252,9 @@ private fun HubNavigationCard(
     val backdrop = wp05ResolvedHubImage(artworkItem?.id, artworkItem?.backdrop) {
         model.awaitFirstDraw()
         // Only a real wide image is eligible; never substitute a channel logo or poster.
-        Wp05HubImage(artworkItem?.let { model.repo.backdrop(it) }?.takeIf(String::isNotBlank), "backdrop")
+        s36ResolveArtwork(S36ArtworkSurface.NAVIGATION, android.os.SystemClock::elapsedRealtime, Perf::duration) {
+            Wp05HubImage(artworkItem?.let { model.repo.backdrop(it) }?.takeIf(String::isNotBlank), "backdrop")
+        }
     }
     val pendingImage = !compact && (backdrop == null || (backdrop?.address != null && !artworkReady))
     val trackedModifier = if (!compact && (pendingImage || backdrop?.address == null))
@@ -339,6 +345,7 @@ internal fun Home(
     val returnShelf = remember { focused.takeIf { it == "recent" || it == "resume" } }
     var restored by remember { mutableStateOf(false) }
     LaunchedEffect(recentResult, resumeResult, shelvesComposed, hubError) {
+        S1HubFocus.effect(kotlinx.coroutines.currentCoroutineContext())
         // A warm snapshot can restore the tile before the resumed query removes its shelf.
         val lostShelf = when (focused) {
             "recent" -> recentState is ScreenUiState.Error || recentResult?.isEmpty() == true
@@ -349,7 +356,7 @@ internal fun Home(
             focused = target.id
             list.scrollToItemAfterLayout(0)
             withFrameNanos { }
-            entry.requestFocus()
+            S1HubFocus.request { entry.requestFocus() }
         }
         if (!restored) {
             if (returnShelf != null && !shelvesComposed) return@LaunchedEffect
@@ -360,7 +367,7 @@ internal fun Home(
                 else -> {
                     if (list.firstVisibleItemIndex != 0) list.scrollToItemAfterLayout(0)
                     withFrameNanos { }
-                    entry.requestFocus()
+                    S1HubFocus.request { entry.requestFocus() }
                 }
             }
             restored = true
@@ -368,7 +375,7 @@ internal fun Home(
     }
     CompositionLocalProvider(LocalWp05HubDraw provides hubDraw) {
         LazyColumn(Modifier.fillMaxSize().testTag("hub").reportScrollPosition(list)
-            .onFocusChanged { hasHubFocus = it.hasFocus }.focusRestorer().focusGroup()
+            .onFocusChanged { S1HubFocus.changed(it.hasFocus); hasHubFocus = it.hasFocus }.focusRestorer().focusGroup()
             .onGloballyPositioned { hubDraw.viewport = it.boundsInWindow() }.drawWithContent {
             drawContent()
             if (!shellReported[0]) {
