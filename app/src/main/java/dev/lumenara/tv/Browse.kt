@@ -127,7 +127,9 @@ private fun HubChannelShelf(
             val current = programmes[item.id]
             val logo = wp05ResolvedHubImage(item.id, item.logo) {
                 model.awaitFirstDraw()
-                Wp05HubImage(model.repo.poster(item))
+                s36ResolveArtwork(S36ArtworkSurface.CHANNEL, android.os.SystemClock::elapsedRealtime, Perf::duration) {
+                    Wp05HubImage(model.repo.poster(item))
+                }
             }
             val latestPlay by rememberUpdatedState(play)
             val latestRows by rememberUpdatedState(rows)
@@ -178,7 +180,9 @@ private fun HubResumeShelf(model: LibraryModel, rows: List<Item>, open: (Item) -
             val backdrop = wp05ResolvedHubImage(item.id, item.backdrop, item.logo) {
                 model.awaitFirstDraw()
                 // Listing backdrops can be absent even when a provider poster is available.
-                wp05ResolveHubImage({ model.repo.backdrop(item) }, { model.repo.poster(item) })
+                s36ResolveArtwork(S36ArtworkSurface.RESUME, android.os.SystemClock::elapsedRealtime, Perf::duration) {
+                    wp05ResolveHubImage({ model.repo.backdrop(item) }, { model.repo.poster(item) })
+                }
             }
             val episode = continuing?.seriesEpisode()
             val remaining = mark?.takeIf { it.duration > 0 }?.let {
@@ -248,7 +252,9 @@ private fun HubNavigationCard(
     val backdrop = wp05ResolvedHubImage(artworkItem?.id, artworkItem?.backdrop) {
         model.awaitFirstDraw()
         // Only a real wide image is eligible; never substitute a channel logo or poster.
-        Wp05HubImage(artworkItem?.let { model.repo.backdrop(it) }?.takeIf(String::isNotBlank), "backdrop")
+        s36ResolveArtwork(S36ArtworkSurface.NAVIGATION, android.os.SystemClock::elapsedRealtime, Perf::duration) {
+            Wp05HubImage(artworkItem?.let { model.repo.backdrop(it) }?.takeIf(String::isNotBlank), "backdrop")
+        }
     }
     val pendingImage = !compact && (backdrop == null || (backdrop?.address != null && !artworkReady))
     val trackedModifier = if (!compact && (pendingImage || backdrop?.address == null))
