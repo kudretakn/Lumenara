@@ -73,11 +73,27 @@ internal object Perf {
     fun mark(name: String) { marks[name] = SystemClock.elapsedRealtime() }
     fun elapsed(name: String, label: String) {
         val start = marks[name] ?: return
-        Log.i("LumenaraPerf", "$label ms=${SystemClock.elapsedRealtime() - start}")
+        s1Event(label, "ms=${SystemClock.elapsedRealtime() - start}")
     }
     fun since(name: String, label: String) {
         val start = marks.remove(name) ?: return
-        Log.i("LumenaraPerf", "$label ms=${SystemClock.elapsedRealtime() - start}")
+        s1Event(label, "ms=${SystemClock.elapsedRealtime() - start}")
+    }
+
+    /** Fixed labels only. Uptime/process age and monotonic ns are recorded together. */
+    fun s1Event(event: String, fields: String = "") {
+        val uptime = SystemClock.uptimeMillis()
+        Trace.beginSection(event)
+        try {
+            Log.i("LumenaraPerf", "$event process_ms=${uptime - Process.getStartUptimeMillis()} " +
+                "uptime_ms=$uptime mono_ns=${System.nanoTime()} tid=${Process.myTid()} $fields")
+        } finally { Trace.endSection() }
+    }
+
+    /** Only synchronous calls: thread-local sections must never span a suspension. */
+    fun <T> s1Measure(label: String, block: () -> T): T {
+        Trace.beginSection(label)
+        return try { block() } finally { Trace.endSection() }
     }
 
     /** Draw timestamps correlate with external gfxinfo/atrace; they are not presentation times. */
@@ -88,10 +104,22 @@ internal object Perf {
             "uptime_ms=$uptime draw_ns=${System.nanoTime()} " +
             "frame_vsync_ns=$frameVsyncNanos")
         Trace.endSection()
+        val phase = when (label) {
+            "startup_hub_shell_first_draw" -> S1CpuPhase.SHELL
+            "startup_hub_shelves_draw" -> S1CpuPhase.SHELVES
+            "startup_hub_local_draw" -> S1CpuPhase.LOCAL
+            "startup_hub_full_draw" -> S1CpuPhase.FULL
+            else -> null
+        }
+        phase?.let(S1StartupCpu::sample)
     }
 
     /** Release too, including FIRST_DRAW_FRAME. One bounded summary, no per-frame log traffic. */
     fun observeFrames(window: Window): () -> Unit {
+        val focusListener = android.view.ViewTreeObserver.OnWindowFocusChangeListener { focused ->
+            S1HubFocus.windowFocus(focused)
+        }
+        window.decorView.viewTreeObserver.addOnWindowFocusChangeListener(focusListener)
         val choreographer = Choreographer.getInstance()
         frameVsyncNanos = 0L
         val frameClock = object : Choreographer.FrameCallback {
@@ -112,6 +140,7 @@ internal object Perf {
         window.addOnFrameMetricsAvailableListener(listener, Handler(Looper.getMainLooper()))
         choreographer.postFrameCallback(frameClock)
         return {
+            window.decorView.viewTreeObserver.removeOnWindowFocusChangeListener(focusListener)
             choreographer.removeFrameCallback(frameClock)
             frameVsyncNanos = 0L
             window.removeOnFrameMetricsAvailableListener(listener)

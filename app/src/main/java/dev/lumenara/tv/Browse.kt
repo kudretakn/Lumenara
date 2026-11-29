@@ -339,6 +339,7 @@ internal fun Home(
     val returnShelf = remember { focused.takeIf { it == "recent" || it == "resume" } }
     var restored by remember { mutableStateOf(false) }
     LaunchedEffect(recentResult, resumeResult, shelvesComposed, hubError) {
+        S1HubFocus.effect(kotlinx.coroutines.currentCoroutineContext())
         // A warm snapshot can restore the tile before the resumed query removes its shelf.
         val lostShelf = when (focused) {
             "recent" -> recentState is ScreenUiState.Error || recentResult?.isEmpty() == true
@@ -349,7 +350,7 @@ internal fun Home(
             focused = target.id
             list.scrollToItemAfterLayout(0)
             withFrameNanos { }
-            entry.requestFocus()
+            S1HubFocus.request { entry.requestFocus() }
         }
         if (!restored) {
             if (returnShelf != null && !shelvesComposed) return@LaunchedEffect
@@ -360,7 +361,7 @@ internal fun Home(
                 else -> {
                     if (list.firstVisibleItemIndex != 0) list.scrollToItemAfterLayout(0)
                     withFrameNanos { }
-                    entry.requestFocus()
+                    S1HubFocus.request { entry.requestFocus() }
                 }
             }
             restored = true
@@ -368,7 +369,7 @@ internal fun Home(
     }
     CompositionLocalProvider(LocalWp05HubDraw provides hubDraw) {
         LazyColumn(Modifier.fillMaxSize().testTag("hub").reportScrollPosition(list)
-            .onFocusChanged { hasHubFocus = it.hasFocus }.focusRestorer().focusGroup()
+            .onFocusChanged { S1HubFocus.changed(it.hasFocus); hasHubFocus = it.hasFocus }.focusRestorer().focusGroup()
             .onGloballyPositioned { hubDraw.viewport = it.boundsInWindow() }.drawWithContent {
             drawContent()
             if (!shellReported[0]) {
