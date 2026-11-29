@@ -106,15 +106,30 @@ internal class Xtream(private val spec: SourceSpec, private val calls: ImportCal
             .build()
             .toString()
 
-    private fun account(): JSONObject {
-        val account =
-            Transport.read(api().build().toString(), spec.allowHttp, calls) { input, _ ->
-                JSONObject(input.reader().readText())
-            }
-        if (account.optJSONObject("user_info")?.optInt("auth") != 1)
-            throw SourceFailure("Xtream kullanıcı adı veya şifre kabul edilmedi.")
+    private fun accountKey() = api().build().toString()
+
+    internal fun probeAccount(): JSONObject? {
+        val key = accountKey()
+        calls?.accounts?.get(key)?.let { return it }
+        val account = try { Transport.probe(key, calls) } catch (failure: SourceFailure) {
+            if (failure.httpStatus == 401 && failure.category == SourceError.CREDENTIALS && (spec.user.isEmpty() || spec.password.isEmpty()))
+                throw sourceFailure(SourceError.CREDENTIALS_REQUIRED, 401)
+            throw failure
+        } ?: return null
+        calls?.account(XtreamAccount.parse(account))
+        validateAccount(account)
+        calls?.accounts?.put(key, account)
         return account
     }
+
+    private fun validateAccount(account: JSONObject) {
+        val info = account.optJSONObject("user_info")
+        XtreamAccount.parse(account)?.failure(authFailed = info?.optInt("auth") != 1)?.let { throw it }
+        if (info?.optInt("auth") != 1) throw sourceFailure(
+            if (spec.user.isEmpty() || spec.password.isEmpty()) SourceError.CREDENTIALS_REQUIRED else SourceError.CREDENTIALS)
+    }
+
+    private fun account(): JSONObject = probeAccount() ?: throw sourceFailure(SourceError.EMPTY)
 
     fun read(emit: (Listing) -> Unit): Int = read(null, emit)
 

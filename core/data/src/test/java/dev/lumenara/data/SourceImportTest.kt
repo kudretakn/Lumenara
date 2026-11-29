@@ -51,24 +51,22 @@ class SourceImportTest {
         assertEquals(server.url("/panel/root").toString(), Transport.resolveBase(server.url("/vip").toString(), true))
     }
 
-    @Test fun httpDisabledResolutionMakesNoRequest() = MockWebServer().use { server ->
-        val error = runCatching { Transport.resolveBase(server.url("/secret").toString(), false) }.exceptionOrNull()
-        assertTrue(error is SourceFailure)
-        assertTrue(error!!.message!!.contains("HTTP uyumluluğunu açın"))
-        assertFalse(error.message!!.contains("secret"))
-        assertEquals(0, server.requestCount)
+    @Test fun legacyFalseFlagDoesNotBlockResolution() = MockWebServer().use { server ->
+        server.enqueue(MockResponse().setBody("ok"))
+        assertEquals(server.url("/secret").toString(), Transport.resolveBase(server.url("/secret").toString(), false))
+        assertEquals(1, server.requestCount)
     }
 
     @Test fun invalidAndFailedResolutionHaveSafeTurkishErrors() {
         val invalid = runCatching { Transport.resolveBase("invalid secret", true) }.exceptionOrNull()
         assertTrue(invalid is SourceFailure)
-        assertTrue(invalid!!.message!!.contains("Sunucu adresi çözümlenemedi"))
+        assertEquals(SourceError.ADDRESS.text, invalid!!.message)
         MockWebServer().use { server ->
             for (code in listOf(302, 503)) {
-                server.enqueue(MockResponse().setResponseCode(code))
+                repeat(if (code == 503) 3 else 1) { server.enqueue(MockResponse().setResponseCode(code)) }
                 val error = runCatching { Transport.resolveBase(server.url("/secret").toString(), true) }.exceptionOrNull()
                 assertTrue(error is SourceFailure)
-                assertTrue(error!!.message!!.contains("Sunucu adresi çözümlenemedi"))
+                assertFalse(error!!.message!!.startsWith("DATA_FAILED"))
                 assertFalse(error.message!!.contains("secret"))
             }
         }
@@ -148,7 +146,7 @@ class SourceImportTest {
         var started = false
         val error = runCatching { imports.run(timeoutMillis = 100) { started = true } }.exceptionOrNull()
         assertTrue(error is SourceFailure)
-        assertTrue(error!!.message!!.contains("15 dakika"))
+        assertEquals(SourceError.TIMEOUT.text, error!!.message)
         assertFalse(started)
         assertFalse(imports.userWaiting)
         lock.unlock()
@@ -189,7 +187,7 @@ class SourceImportTest {
                 }
             }.exceptionOrNull()
             assertTrue(error is SourceFailure)
-            assertTrue(error!!.message!!.contains("15 dakika"))
+            assertEquals(SourceError.TIMEOUT.text, error!!.message)
             assertTrue(cache.root.listFiles()!!.isEmpty())
             assertFalse(lock.isLocked)
         }

@@ -23,31 +23,38 @@ internal class ImportCoordinator(
     private val library = db.library()
     suspend fun add(name: String, spec: SourceSpec, progress: ImportProgress? = null) =
         withContext(Dispatchers.IO) {
-            require(name.isNotBlank()) { "Kaynak adını girin." }
             val id = UUID.randomUUID().toString()
             // Cleanup runs under the same lock, including cancellation after the DB commit.
-            imports.run(progress, onFailure = { userState.removeUnlocked(id) }) {
+            imports.run(progress, onFailure = { userState.removeUnlocked(id); wp23CollectGenerations(db) }) {
                 val resolved = resolveSource(spec, progress)
-                val source = Source(id, name.trim(), vault.encrypt(resolved.encode()), resolved.allowHttp, 0, 0)
+                val source = Source(id, sourceName(name, resolved), vault.encrypt(resolved.encode()), resolved.allowHttp, 0, 0)
                 import(source, resolved, progress = progress)
             }
         }
+
+    suspend fun probeAccount(spec: SourceSpec, progress: ImportProgress? = null): XtreamAccount? =
+        imports.run(progress) { probeSourceAccount(spec, currentCoroutineContext()[ImportCalls]) }
 
     suspend fun refresh(id: String, progress: ImportProgress? = null) =
         withContext(Dispatchers.IO) {
             imports.run(progress) {
                 val source = library.source(id) ?: return@run
-                import(source, SourceSpec.decode(vault.decrypt(source.endpoint)), progress = progress)
+                try { import(source, SourceSpec.decode(vault.decrypt(source.endpoint)), progress = progress) }
+                finally {
+                    // A failed refresh still has useful evidence (expired/banned/full account).
+                    currentCoroutineContext()[ImportCalls]?.latestAccount?.let { persistAccount(id, it) }
+                }
             }
         }
 
+    private fun sourceName(name: String, spec: SourceSpec) = name.trim().ifEmpty {
+        if (spec.address.startsWith("content://")) "IPTV listem" else SourceAddress.parse(spec.address).host
+    }
+
     private suspend fun resolveSource(spec: SourceSpec, progress: ImportProgress?): SourceSpec {
-        if (spec.user.isEmpty()) return spec
-        progress?.report("Sunucu adresi çözümleniyor…")
-        val address = Transport.resolveBase(spec.address, spec.allowHttp, currentCoroutineContext()[ImportCalls])
+        val resolved = detectSource(spec, currentCoroutineContext()[ImportCalls], progress, cache, spool)
         currentCoroutineContext().ensureActive()
-        progress?.resolved(address)
-        return spec.copy(address = address)
+        return resolved
     }
 
     suspend fun sourceSpec(id: String): SourceSpec = withContext(Dispatchers.IO) {
@@ -55,17 +62,17 @@ internal class ImportCoordinator(
     }
 
     suspend fun editSource(id: String, name: String, spec: SourceSpec, progress: ImportProgress? = null) = withContext(Dispatchers.IO) {
-        require(name.isNotBlank()) { "Kaynak adını girin." }
         imports.run(progress) {
             val old = library.source(id) ?: throw SourceFailure("Kaynak bulunamadı.")
             val resolved = resolveSource(spec, progress)
-            import(old.copy(name = name.trim(), endpoint = vault.encrypt(resolved.encode()), allowHttp = resolved.allowHttp), resolved,
+            import(old.copy(name = sourceName(name, resolved), endpoint = vault.encrypt(resolved.encode()), allowHttp = resolved.allowHttp), resolved,
                 force = sourceSpec(id) != resolved, progress = progress)
         }
     }
 
-    private suspend fun import(source: Source, spec: SourceSpec, updatePreferences: Boolean = true, force: Boolean = false,
+    private suspend fun import(source: Source, storedSpec: SourceSpec, updatePreferences: Boolean = true, force: Boolean = false,
         progress: ImportProgress? = null) {
+        val spec = storedSpec.copy(allowHttp = true)
         val token = maxOf(System.currentTimeMillis(), source.refreshed + 1)
         val key = "source_${source.id}"
         val identity = contentKey("catalog", spec.encode())
@@ -85,7 +92,7 @@ internal class ImportCoordinator(
             if (xtream != null) snapshot = xtream.prepare(cache, previous,
                 progress = { progress?.report(it) }) { job.ensureActive() }
             else if (!spec.address.startsWith("content://"))
-                downloaded = Transport.download(spec.address, spec.allowHttp, cache, previous,
+                downloaded = job[ImportCalls]?.takePrefetched() ?: Transport.download(spec.address, spec.allowHttp, cache, previous,
                     checkActive = { job.ensureActive() }, calls = job[ImportCalls],
                     progress = { progress?.report("Liste indiriliyor · ${it / (1024 * 1024)} MB") }, spool = spool)
             job.ensureActive()
@@ -102,10 +109,9 @@ internal class ImportCoordinator(
                 progress?.report("Katalog düzenleniyor…")
                 catalogImporter.prepareUnchanged(source, token)
             }
-            val providerLimit = catalog?.account?.optJSONObject("user_info")?.optInt("max_connections", 0) ?: 0
             // Restore publishes all settings in one edit, after every source has imported.
             if (updatePreferences) {
-                if (providerLimit > 0) preferences.set("provider_${source.id}", providerLimit.toString())
+                persistAccount(source.id, catalog?.account?.let(XtreamAccount::parse))
                 if (state != null) preferences.setFetchState(key, state)
                 preferences.set("catalog_identity_${source.id}", identity)
             }
@@ -113,6 +119,11 @@ internal class ImportCoordinator(
             snapshot?.close()
             downloaded?.close()
         }
+    }
+
+    private suspend fun persistAccount(id: String, account: XtreamAccount?) {
+        preferences.set("account_$id", account?.encode().orEmpty())
+        preferences.set("provider_$id", account?.maxConnections?.takeIf { it > 0 }?.toString().orEmpty())
     }
 
 }

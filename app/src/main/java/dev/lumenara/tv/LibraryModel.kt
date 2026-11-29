@@ -30,6 +30,7 @@ constructor(private val repository: dagger.Lazy<Repository>, val prefs: Preferen
     // Recovery must finish before exposing repository state, but never block Hilt/UI creation.
     val repo: Repository get() = checkNotNull(startup.readyOrNull) { "Repository is not ready" }
     val startupState = startup.state
+    val setupPlayback = dev.lumenara.player.api.SetupPlaybackGate()
     private val hubVisible = MutableStateFlow(true)
     fun setHubVisible(visible: Boolean) { hubVisible.value = visible }
     private val firstDraw = FirstDrawGate()
@@ -188,12 +189,13 @@ constructor(private val repository: dagger.Lazy<Repository>, val prefs: Preferen
         activeJob = viewModelScope.launch {
             try {
                 action()
-                notice.value = success
+                if (success.isNotEmpty()) notice.value = success
             } catch (e: CancellationException) {
                 notice.value = "İşlem iptal edildi."
                 throw e
             } catch (e: SourceFailure) {
-                diagnostic(wp17FailureCode("job_source", e))
+                diagnostic(e.diagnosticCode)
+                android.util.Log.i("LumenaraSource", e.diagnosticCode)
                 notice.value = e.message.orEmpty()
             } catch (e: java.net.SocketTimeoutException) {
                 diagnostic(wp17FailureCode("job_timeout", e))

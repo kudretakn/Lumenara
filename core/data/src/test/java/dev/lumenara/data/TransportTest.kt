@@ -9,10 +9,9 @@ import org.junit.Assert.*
 import org.junit.Test
 
 class TransportTest {
-    @Test fun httpsOnlyClientRejectsHttpBeforeRequest() {
-        val error = runCatching { Transport.read("http://127.0.0.1:1/private", false) { _, _ -> Unit } }.exceptionOrNull()
-        assertTrue(error is IOException)
-        assertFalse(error!!.message.orEmpty().contains("private"))
+    @Test fun legacyFalseFlagCanReadExplicitHttp() = MockWebServer().use { s ->
+        s.enqueue(MockResponse().setBody("ok"))
+        assertEquals("ok", Transport.read(s.url("/private").toString(), false) { input, _ -> input.reader().readText() })
     }
     @Test fun httpEnabledClientCanReadHttpSource() = MockWebServer().use { s ->
         s.enqueue(MockResponse().setBody("ok")); assertEquals("ok", Transport.read(s.url("/").toString(), true) { i, _ -> i.reader().readText() })
@@ -29,29 +28,20 @@ class TransportTest {
                 https.enqueue(MockResponse().setResponseCode(302).addHeader("Location", "/next"))
                 https.enqueue(MockResponse().setResponseCode(301).addHeader("Location", destination))
                 http.enqueue(MockResponse().setBody("allowed"))
-                tls.client(false).newCall(Request.Builder().url(https.url("/start")).build())
-                    .execute().use { response ->
-                        assertEquals(301, response.code)
-                        assertEquals("/next", response.request.url.encodedPath)
-                        assertTrue(response.request.url.isHttps)
-                        assertEquals(destination.toString(), response.header("Location"))
-                        assertNotNull("TLS must succeed before checking redirect policy", response.handshake)
-                    }
+                assertTrue(runCatching {
+                    tls.client(false).newCall(Request.Builder().url(https.url("/start")).build()).execute().close()
+                }.exceptionOrNull() is dev.lumenara.player.api.ProviderHttp.TlsDowngrade)
                 assertEquals("/start", https.takeRequest(1, TimeUnit.SECONDS)?.path)
                 assertEquals("/next", https.takeRequest(1, TimeUnit.SECONDS)?.path)
                 assertEquals(2, https.requestCount)
                 assertEquals(0, http.requestCount)
-                // A positive control proves the destination works with source HTTP opt-in.
+                // The legacy true flag also cannot downgrade TLS.
                 https.enqueue(MockResponse().setResponseCode(301).addHeader("Location", destination))
-                tls.client(true).newCall(Request.Builder().url(https.url("/opted-in")).build())
-                    .execute().use { response ->
-                        assertEquals(200, response.code)
-                        assertEquals(destination, response.request.url)
-                        assertEquals("allowed", response.body?.string())
-                    }
+                assertTrue(runCatching {
+                    tls.client(true).newCall(Request.Builder().url(https.url("/opted-in")).build()).execute().close()
+                }.exceptionOrNull() is dev.lumenara.player.api.ProviderHttp.TlsDowngrade)
                 assertEquals("/opted-in", https.takeRequest(1, TimeUnit.SECONDS)?.path)
-                assertEquals("/private?token=fixture", http.takeRequest(1, TimeUnit.SECONDS)?.path)
-                assertEquals(1, http.requestCount)
+                assertEquals(0, http.requestCount)
             }
         }
     }
@@ -66,7 +56,7 @@ class TransportTest {
         } }
     }
     @Test fun nonSuccessfulResponseDoesNotExposeAddress() = MockWebServer().use { s ->
-        s.enqueue(MockResponse().setResponseCode(503)); val e = runCatching { Transport.read(s.url("/credential").toString(), true) { _, _ -> Unit } }.exceptionOrNull()
+        repeat(3) { s.enqueue(MockResponse().setResponseCode(503)) }; val e = runCatching { Transport.read(s.url("/credential").toString(), true) { _, _ -> Unit } }.exceptionOrNull()
         assertTrue(e is SourceFailure); assertFalse(e!!.message.orEmpty().contains("credential"))
     }
     @Test fun successfulRedirectIsFollowedForHttpEnabledSource() = MockWebServer().use { s ->

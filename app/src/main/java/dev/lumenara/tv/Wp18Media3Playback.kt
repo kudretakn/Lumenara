@@ -56,7 +56,7 @@ internal class Wp18Media3Playback(
     suspend fun run(item: Item, session: PlaybackOwnership, binding: PlaybackOwnership.Binding,
         preview: Boolean, multi: Boolean, retry: LiveRetry, subtitle: MediaItem.SubtitleConfiguration?,
         liveUrls: LiveUrlCache?, decoderFailure: (Long) -> Unit,
-        awaitPreviousInput: suspend () -> Unit) = withContext(Dispatchers.Main.immediate) {
+        awaitPreviousInput: suspend () -> Unit) = model.setupPlayback.playback { withContext(Dispatchers.Main.immediate) {
         requireMainThread()
         session.configureProgress { model.progress(item, it.position, it.duration) }
         finish()
@@ -323,9 +323,10 @@ internal class Wp18Media3Playback(
         } finally {
             withContext(kotlinx.coroutines.NonCancellable + Dispatchers.Main.immediate) {
                 if (activeBinding === binding) finish()
+                if (model.setupPlayback.blocked.value) close()
             }
         }
-    }
+    } }
     suspend fun observeSubtitles(binding: PlaybackOwnership.Binding, session: PlaybackOwnership,
         preview: Boolean, multi: Boolean) {
         if (preview || multi) return

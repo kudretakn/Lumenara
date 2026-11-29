@@ -84,7 +84,7 @@ class Wp16EncryptedSpoolTest {
                 file.writeBytes(bytes)
                 val error = runCatching { blob.input().use { it.readBytes() } }.exceptionOrNull()
                 assertTrue(error is SourceFailure)
-                assertTrue(error!!.message!!.matches(Regex("DATA_FAILED\\|SPOOL_READ\\|[A-Za-z0-9_]+")))
+                assertEquals(SourceError.STORAGE.text, error!!.message)
                 assertNull(error.cause)
                 assertTrue(error.suppressed.isEmpty())
             }
@@ -99,7 +99,7 @@ class Wp16EncryptedSpoolTest {
             }.exceptionOrNull()
             if (failure is CancellationException) assertSame(failure, error)
             else {
-                assertEquals("DATA_FAILED|SPOOL_WRITE|IOException", error!!.message)
+                assertEquals(SourceError.STORAGE.text, error!!.message)
                 assertNull(error.cause)
             }
             assertTrue(cache.root.listFiles()!!.isEmpty())

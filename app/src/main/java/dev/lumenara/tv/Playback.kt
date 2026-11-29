@@ -64,7 +64,8 @@ internal fun Video(
     val lifecycle by owner.lifecycle.currentStateFlow.collectAsState(context = Dispatchers.Main.immediate)
     val routeSession = remember { dev.lumenara.player.api.PlaybackSession() }
     val session = ownership ?: remember(item.id) { PlaybackOwnership(item.id, initial, routeSession) }
-    if (!lifecycle.isAtLeast(Lifecycle.State.STARTED)) return
+    val setupBlocked by model.setupPlayback.blocked.collectAsState(context = Dispatchers.Main.immediate)
+    if (setupBlocked || !lifecycle.isAtLeast(Lifecycle.State.STARTED)) return
     val currentReady by rememberUpdatedState(ready)
     val currentEnded by rememberUpdatedState(ended)
     val currentLivePlaying by rememberUpdatedState(livePlaying)

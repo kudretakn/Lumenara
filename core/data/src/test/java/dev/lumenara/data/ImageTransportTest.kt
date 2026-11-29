@@ -10,10 +10,10 @@ import org.junit.Assert.*
 import org.junit.Test
 
 class ImageTransportTest {
-    @Test fun httpRequiresExplicitSourcePermission() {
+    @Test fun httpIsAutomaticButUrlUserinfoIsRejected() {
         val http = "http://images.example/logo.png".toHttpUrl()
         val https = "https://images.example/logo.png".toHttpUrl()
-        assertFalse(Transport.imageUrlAllowed(http, false))
+        assertTrue(Transport.imageUrlAllowed(http, false))
         assertTrue(Transport.imageUrlAllowed(http, true))
         assertTrue(Transport.imageUrlAllowed(https, false))
         assertTrue(Transport.imageUrlAllowed(https, true))
@@ -23,16 +23,12 @@ class ImageTransportTest {
         }
     }
 
-    @Test fun defaultRequestNeverReachesHttpServer() {
-        MockWebServer().use { server ->
-            server.start()
-            val request = Request.Builder().url(server.url("/logo")).build()
-            try {
-                Transport.imageClient().newCall(request).execute().close()
-                fail("HTTP requires source permission")
-            } catch (_: IOException) { }
-            assertEquals(0, server.requestCount)
+    @Test fun defaultImageRequestSupportsHttp() = MockWebServer().use { server ->
+        server.enqueue(MockResponse().setBody("image"))
+        Transport.imageClient().newCall(Request.Builder().url(server.url("/logo")).build()).execute().use {
+            assertEquals(200, it.code)
         }
+        assertEquals(1, server.requestCount)
     }
 
     @Test fun allowedRedirectsDoNotCarryCredentialsOrPermissionHeader() {

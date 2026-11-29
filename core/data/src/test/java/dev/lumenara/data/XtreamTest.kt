@@ -29,7 +29,7 @@ class XtreamTest {
  @Test fun failedSnapshotRemovesAlreadyDownloadedBodies() = MockWebServer().use { s ->
   s.enqueue(MockResponse().setBody("""{"user_info":{"auth":1}}"""))
   s.enqueue(MockResponse().setBody("[]"))
-  s.enqueue(MockResponse().setResponseCode(503))
+  repeat(3) { s.enqueue(MockResponse().setResponseCode(503)) }
   val error = runCatching { Xtream(SourceSpec(s.url("/").toString(), true, "u", "p")).prepare(cache.root, FetchState()) }.exceptionOrNull()
   assertTrue(error is SourceFailure)
   assertTrue(cache.root.listFiles()!!.isEmpty())

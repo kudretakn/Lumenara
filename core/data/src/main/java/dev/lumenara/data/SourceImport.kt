@@ -26,16 +26,31 @@ class ImportProgress {
     private val resolved = MutableStateFlow("")
     val address = resolved.asStateFlow()
 
-    fun reset() { current.value = ""; resolved.value = "" }
+    private val accountState = MutableStateFlow<XtreamAccount?>(null)
+    val account = accountState.asStateFlow()
+    internal fun account(value: XtreamAccount?) { accountState.value = value }
+    fun reset() { current.value = ""; resolved.value = ""; accountState.value = null }
     internal fun report(stage: String) { current.value = stage }
     internal fun resolved(address: String) { resolved.value = address }
 }
 
 /** A cancellation monitor closes sockets even while the import thread is blocked in read(). */
-internal class ImportCalls : AbstractCoroutineContextElement(Key) {
+internal class ImportCalls(val progress: ImportProgress? = null) : AbstractCoroutineContextElement(Key) {
     companion object Key : CoroutineContext.Key<ImportCalls>
     private val calls = mutableSetOf<Call>()
-    private var cancelled = false
+    // No idle provider sockets, including HTTP/2 where Connection: close is ignored.
+    val connectionPool = okhttp3.ConnectionPool(0, 1, java.util.concurrent.TimeUnit.NANOSECONDS)
+    @Volatile private var cancelled = false
+    var userAgent: String = dev.lumenara.player.api.ProviderHttp.USER_AGENT
+    val accounts = mutableMapOf<String, org.json.JSONObject>()
+    var latestAccount: XtreamAccount? = null
+        private set
+    fun account(value: XtreamAccount?) { latestAccount = value; progress?.account(value) }
+    var prefetched: Download? = null
+    fun takePrefetched(): Download? = prefetched.also { prefetched = null }
+    fun closePrefetched() { takePrefetched()?.close() }
+
+    fun checkActive() { if (cancelled) throw kotlinx.coroutines.CancellationException() }
 
     @Synchronized fun track(call: Call) {
         if (cancelled) call.cancel() else calls += call
@@ -45,6 +60,7 @@ internal class ImportCalls : AbstractCoroutineContextElement(Key) {
         cancelled = true
         calls.forEach { it.cancel() }
         calls.clear()
+        connectionPool.evictAll()
     }
 }
 
@@ -58,7 +74,7 @@ internal class SourceImports(private val lock: Mutex) {
         // Wrap the result so a legitimate nullable result is not confused with a timeout.
         val result = withTimeoutOrNull(timeoutMillis) {
             coroutineScope {
-                val calls = ImportCalls()
+                val calls = ImportCalls(progress)
                 val monitor = launch(Dispatchers.IO, start = CoroutineStart.UNDISPATCHED) {
                     try { awaitCancellation() } finally { calls.cancel() }
                 }
@@ -74,14 +90,16 @@ internal class SourceImports(private val lock: Mutex) {
                         } catch (error: Exception) {
                             withContext(NonCancellable) { onFailure() }
                             throw error
-                        } finally { lock.unlock() }
+                        } finally {
+                            try { calls.closePrefetched() } finally { lock.unlock() }
+                        }
                     }
                 } catch (error: Exception) {
                     currentCoroutineContext().ensureActive()
                     throw wp16Failure(error, Wp16Stage.IMPORT)
                 } finally { monitor.cancel() }
             }
-        } ?: throw SourceFailure("Kaynak işlemi 15 dakika içinde tamamlanamadı. Yeniden deneyin veya başka bir sunucu adresi kullanın.")
+        } ?: throw sourceFailure(SourceError.TIMEOUT)
         return result.getOrThrow()
     }
 }

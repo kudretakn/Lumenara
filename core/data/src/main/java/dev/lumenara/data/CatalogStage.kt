@@ -55,9 +55,7 @@ internal class CatalogStage(cache: File, private val source: String, private val
             }
         }
         if (count == 0)
-            throw SourceFailure(
-                "Listede kullanılabilir yayın yok. HTTP uyumluluğu seçimini kontrol edin."
-            )
+            throw sourceFailure(SourceError.EMPTY)
     }
 
     fun read(insert: (List<Item>) -> Unit) {

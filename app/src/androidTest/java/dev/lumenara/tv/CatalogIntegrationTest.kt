@@ -50,7 +50,7 @@ class CatalogIntegrationTest {
         repo.updateMark(item.id) { it.copy(favorite = true, position = 500) }
         response(list)
         repo.refresh(source.id)
-        server.enqueue(MockResponse().setResponseCode(503))
+        repeat(3) { server.enqueue(MockResponse().setResponseCode(503)) }
         assertTrue(runCatching { repo.refresh(source.id) }.isFailure)
         assertEquals(
             item.id,
@@ -150,12 +150,10 @@ class CatalogIntegrationTest {
     }
 
     @Test
-    fun refusesHttpWithoutPerSourceOptIn() = runBlocking {
-        assertTrue(
-            runCatching { repo.add("Test · Kapalı", SourceSpec(server.url("/").toString(), false)) }
-                .isFailure
-        )
-        assertEquals(0, server.requestCount)
-        assertTrue(repo.library.snapshot().none { it.name == "Test · Kapalı" })
+    fun acceptsHttpWithoutPerSourceOptIn() = runBlocking {
+        server.enqueue(MockResponse().setBody("#EXTM3U\n#EXTINF:-1,Bir\nhttp://stream.example/live.ts"))
+        repo.add("Test · Automatic", SourceSpec(server.url("/list.m3u").toString(), false))
+        assertEquals(1, server.requestCount)
+        assertEquals(1, repo.library.snapshot().single { it.name == "Test · Automatic" }.count)
     }
 }

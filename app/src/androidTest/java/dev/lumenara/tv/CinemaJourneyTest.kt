@@ -238,14 +238,14 @@ class CinemaJourneyTest {
             try {
                 // A retry may start with another test's source after a process crash.
                 screen.waitUntil(30_000) {
-                    screen.onAllNodesWithText("Liste adresi gir").fetchSemanticsNodes().isNotEmpty() ||
+                    screen.onAllNodesWithText("Kaynak ekle").fetchSemanticsNodes().isNotEmpty() ||
                         screen.onAllNodesWithTag("hub").fetchSemanticsNodes().isNotEmpty()
                 }
-                if (screen.onAllNodesWithText("Liste adresi gir").fetchSemanticsNodes().isEmpty()) {
+                if (screen.onAllNodesWithText("Kaynak ekle").fetchSemanticsNodes().isEmpty()) {
                     screen.openHubCard("Ayarlar")
                     select("IPTV Kaynakları")
                 }
-                node("Liste adresi gir").assertExists()
+                node("Kaynak ekle").assertExists()
                 capture("cinema-setup")
                 runBlocking {
                     repo.add(
@@ -427,7 +427,7 @@ class CinemaJourneyTest {
                 waitFor(hasText("IPTV Kaynakları") and isFocused())
                 node("IPTV Kaynakları").assertIsFocused()
                 screen.ok()
-                node("Liste adresi gir").assertExists()
+                node("Kaynak ekle").assertExists()
                 screen.back()
                 screen.openSettingsGroup("Oynatıcı")
                 screen.onNodeWithTag("settings-list").performScrollToNode(hasText("Varsayılan motor · Media3"))

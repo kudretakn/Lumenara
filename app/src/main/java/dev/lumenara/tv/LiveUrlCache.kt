@@ -23,9 +23,8 @@ internal class LiveUrlCache(private val model: LibraryModel) {
     suspend fun warm(item: Item) {
         try {
             val url = address(item).toHttpUrl()
-            val source = model.repo.library.source(item.source) ?: return
-            if (!url.isHttps && !source.allowHttp) return
-            withContext(Dispatchers.IO) { Transport.client(source.allowHttp).dns.lookup(url.host) }
+            if (model.repo.library.source(item.source) == null) return
+            withContext(Dispatchers.IO) { Transport.providerClient().dns.lookup(url.host) }
         } catch (e: CancellationException) {
             throw e
         } catch (_: Exception) {

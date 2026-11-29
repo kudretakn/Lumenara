@@ -23,10 +23,11 @@ class SubtitleEndpoint(val api: String, val downloads: String = api, val testHtt
         }
     }
     internal fun permits(url: HttpUrl) = url.isHttps || testHttp && url.host in listOf("localhost", "127.0.0.1", "::1")
+    private fun client() = if (testHttp) Transport.providerClient() else Transport.serviceClient()
     internal fun execute(request: Request): ByteArray {
         require(permits(request.url))
         // Validate redirect destinations too; credential headers are never sent on a redirect.
-        return Transport.client(testHttp).newBuilder().followRedirects(false).followSslRedirects(false)
+        return client().newBuilder().followRedirects(false).followSslRedirects(false)
             .build().newCall(request).execute().use { response ->
                 if (response.code == 429 || response.code == 406) throw SubtitleFailure(true, "OpenSubtitles günlük sınırı doldu")
                 if (!response.isSuccessful) throw SubtitleFailure(message = when (response.code) {
@@ -40,7 +41,7 @@ class SubtitleEndpoint(val api: String, val downloads: String = api, val testHtt
         var url = address.toHttpUrl()
         repeat(6) {
             require(permits(url))
-            val response = Transport.client(testHttp).newBuilder().followRedirects(false).followSslRedirects(false)
+            val response = client().newBuilder().followRedirects(false).followSslRedirects(false)
                 .build().newCall(Request.Builder().url(url).build()).execute()
             response.use {
                 if (it.code in listOf(301, 302, 303, 307, 308)) {

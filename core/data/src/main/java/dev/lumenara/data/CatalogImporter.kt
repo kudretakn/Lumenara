@@ -106,7 +106,7 @@ internal class CatalogImporter(
                             Playlist.read(
                                 bounded(it).bufferedReader(),
                                 null,
-                                spec.allowHttp,
+                                true,
                                 ::accept,
                             )
                         }
@@ -115,7 +115,7 @@ internal class CatalogImporter(
                             Playlist.read(
                                 input.bufferedReader(),
                                 URI(finalUrl),
-                                spec.allowHttp,
+                                true,
                                 ::accept,
                             )
                         }

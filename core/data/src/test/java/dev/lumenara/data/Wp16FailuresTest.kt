@@ -12,7 +12,7 @@ class Wp16FailuresTest {
         val error = IOException(raw, IllegalArgumentException(raw)).apply { addSuppressed(IOException(raw)) }
         assertEquals("DATA_FAILED|GUIDE|IOException", wp16Diagnostic(error, Wp16Stage.GUIDE))
         val safe = wp16Failure(error, Wp16Stage.GUIDE)
-        assertEquals("DATA_FAILED|GUIDE|IOException", safe.message)
+        assertEquals(SourceError.FAILED.text, safe.message)
         assertNull(safe.cause)
         assertTrue(safe.suppressed.isEmpty())
     }
