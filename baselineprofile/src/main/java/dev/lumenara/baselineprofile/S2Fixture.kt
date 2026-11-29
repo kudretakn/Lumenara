@@ -2,6 +2,7 @@ package dev.lumenara.baselineprofile
 
 import android.os.Build
 import android.os.SystemClock
+import android.view.accessibility.AccessibilityNodeInfo
 import androidx.test.platform.app.InstrumentationRegistry
 import androidx.test.uiautomator.By
 import androidx.test.uiautomator.BySelector
@@ -9,6 +10,7 @@ import androidx.test.uiautomator.Direction
 import androidx.test.uiautomator.UiDevice
 import androidx.test.uiautomator.UiObject2
 import androidx.test.uiautomator.Until
+import java.io.ByteArrayOutputStream
 import java.io.Closeable
 import java.net.InetAddress
 import java.util.concurrent.ConcurrentHashMap
@@ -72,73 +74,83 @@ internal class S2Fixture : Closeable {
         }
     }
 
-    fun seedFresh() {
+    fun seedFresh() = journey("Fresh fixture import and history") {
         device.executeShellCommand("am force-stop $PACKAGE")
         device.executeShellCommand("am start -W -n $PACKAGE/.MainActivity")
         required(By.res(Pattern.compile("hub|setup-screen")), "Hub/setup")
-        check(device.hasObject(By.res("setup-screen"))) { "S2 requires a fresh disposable AVD; existing catalogs are rejected" }
-        required(By.res("setup-add-m3u"), "M3U setup").click()
-        reveal(By.res("setup-name")).text = "S2 Profile fixture"
-        reveal(By.res("setup-address")).text = server.url("/list").toString()
-        reveal(By.res("setup-advanced")).click()
-        reveal(By.res("setup-http-compat")).click()
-        reveal(By.res("setup-submit")).click()
+        requireJourney(device.hasObject(By.res("setup-screen")),
+            "Fresh disposable AVD required; existing catalogs are rejected")
+        activate(By.res("setup-add-m3u"), "M3U setup")
+        // Setup.kt focuses this button only after method changes and the form is laid out.
+        required(By.text("Yöntemi değiştir").focused(true), "M3U form transition")
+        val form = By.res("source-setup")
+        enterText(By.res("setup-name"), "S2 Profile fixture", "Fixture source name", form)
+        enterText(By.res("setup-address"), server.url("/list").toString(), "Fixture playlist URL", form)
+        activate(By.res("setup-advanced"), "Advanced setup", form)
+        activate(By.res("setup-http-compat"), "HTTP compatibility", form)
+        required(By.text("HTTP uyumluluğu · Açık"), "HTTP compatibility enabled")
+        activate(By.res("setup-submit"), "Import fixture source", form)
         required(By.res("hub"), "Imported Hub")
 
         // Seed three recent channels: served image, HTTP-error fallback, missing-logo fallback.
         repeat(3) { index ->
             val previousFrames = currentLogs().split("channel_first_frame_media3").size
-            required(By.res("hub-Canlı TV"), "Live navigation").click()
-            category("Wp20 Spor").click()
+            activate(By.res("hub-Canlı TV"), "Live navigation")
+            openCategory("Wp20 Spor")
             required(By.res("live-channels"), "Live grid")
-            required(By.res(Pattern.compile("live-channel-.+")).desc("Wp20 Kanal ${index.toString().padStart(2, '0')}"), "Live seed").click()
+            activate(By.res(Pattern.compile("live-channel-.+")).desc("Wp20 Kanal ${index.toString().padStart(2, '0')}"), "Live seed")
             required(By.desc("Tam ekran oynatıcı"), "Local live player")
             waitFor("Local live first frame") { currentLogs().split("channel_first_frame_media3").size > previousFrames }
             returnToHub()
         }
-        required(By.res("hub-Filmler"), "Movies navigation").click()
-        category("Wp20 Filmler").click()
+        activate(By.res("hub-Filmler"), "Movies navigation")
+        openCategory("Wp20 Filmler")
         required(By.res("poster-grid"), "Movie grid")
-        required(By.clickable(true).desc("Wp20 Gece Treni"), "Movie seed").click()
-        required(By.res("details-play"), "Movie play").click()
+        activate(By.res(Pattern.compile("poster-slot-.+")).desc("Wp20 Gece Treni"), "Movie seed")
+        activate(By.res("details-play"), "Movie play")
         saveResume()
-        required(By.res("hub-Diziler"), "Series navigation").click()
-        category("Wp20 Diziler").click()
+        activate(By.res("hub-Diziler"), "Series navigation")
+        openCategory("Wp20 Diziler")
         required(By.res("poster-grid"), "Series grid")
-        required(By.clickable(true).desc("Wp20 Yolculuk"), "Series seed").click()
-        required(By.res("series-play"), "Episode play").click()
+        activate(By.res(Pattern.compile("poster-slot-.+")).desc("Wp20 Yolculuk"), "Series seed")
+        // SeriesDetails loads the episodes asynchronously; wait for a playable episode.
+        required(By.res("series-play").text("Oynat · 1. Bölüm"), "Loaded first episode")
+        activate(By.res("series-play"), "Episode play")
         saveResume()
         assertPopulatedHub()
-        check(requested.containsAll(listOf("/art/success.png", "/art/error.png"))) {
-            "S2 fixture did not exercise served artwork and HTTP-error fallback"
-        }
+        requireJourney(requested.containsAll(listOf("/art/success.png", "/art/error.png")),
+            "Fixture served artwork and HTTP-error fallback")
     }
 
     private fun saveResume() {
         required(By.desc("Tam ekran oynatıcı"), "Local VOD player")
         // Verify advancing playback, not a wall-clock sleep or merely a player container.
-        required(By.res("vod-timeline"), "VOD progress")
-        required(By.text(Pattern.compile("0:0[2-9]")), "Advancing local VOD progress")
+        val timeline = By.res("vod-timeline")
+        val progress = By.text(Pattern.compile("0:0[2-9]")).hasAncestor(timeline)
+        waitFor("Advancing local VOD progress; selector=$progress") {
+            if (device.wait(Until.hasObject(progress), TRANSITION_TIMEOUT)) true
+            else {
+                // The banner expires after four seconds, even if emulator decoding
+                // is still starting. LEFT reopens it and rewinds; require progress
+                // again after that seek before accepting the resume fixture.
+                if (!device.hasObject(timeline)) requireJourney(device.pressDPadLeft(), "Reveal VOD timeline")
+                false
+            }
+        }
         returnToHub()
     }
 
-    fun assertPopulatedHub() {
+    fun assertPopulatedHub() = journey("Populated Hub") {
         required(By.res("hub"), "Populated Hub")
         required(By.res("channel-shelf-Son kanal"), "Recent shelf")
         required(By.res(Pattern.compile("live-channel-.+")).desc("Wp20 Kanal 00"), "Recent channel")
         // The lower shelf may be below the initial viewport on a 1080p TV.
-        repeat(3) {
-            if (!device.hasObject(By.clickable(true).desc("Wp20 Yolculuk"))) {
-                required(By.res("hub"), "Hub scroll").scroll(Direction.DOWN, 0.35f)
-                device.waitForIdle()
-            }
-        }
-        required(By.res("shelf-Kaldığın yerden devam et"), "Resume shelf")
+        reveal(By.res("shelf-Kaldığın yerden devam et"), By.res("hub"), "Resume shelf")
         required(By.clickable(true).desc("Wp20 Gece Treni"), "Movie resume")
         required(By.clickable(true).desc("Wp20 Yolculuk"), "Series resume")
     }
 
-    fun awaitColdHub() {
+    fun awaitColdHub() = journey("Cold populated Hub") {
         required(By.res("hub-Canlı TV").focused(true), "Actual cold Hub navigation focus")
         required(By.res("channel-shelf-Son kanal"), "Cold populated recent shelf")
         waitFor("Terminal visible artwork and full Hub draw") { currentLogs().contains("startup_hub_full_draw") }
@@ -146,34 +158,83 @@ internal class S2Fixture : Closeable {
 
     fun currentLogs(): String {
         val pid = device.executeShellCommand("pidof $PACKAGE").trim()
-        check(pid.matches(Regex("[0-9]+"))) { "S2 app process missing or ambiguous" }
+        requireJourney(pid.matches(Regex("[0-9]+")), "App process missing or ambiguous")
         return device.executeShellCommand("logcat -d -t 2000 --pid=$pid -s LumenaraPerf:I")
     }
 
-    fun required(selector: BySelector, description: String): UiObject2 =
-        device.wait(Until.findObject(selector), TIMEOUT) ?: error("S2 missing required journey: $description")
-
-    fun category(name: String): UiObject2 {
-        required(By.res("category-grid"), "Category grid")
-        return required(By.res("category-$name").clickable(true), "Fixture category")
+    // MainActivity.kt exports test tags as *unqualified* resource IDs in src/main,
+    // including nonMinifiedRelease and benchmarkRelease. Do not use By.res(PACKAGE, tag).
+    fun required(selector: BySelector, description: String): UiObject2 = journey(description) {
+        device.wait(Until.findObject(selector), TIMEOUT)
+            ?: fail("$description; selector=$selector; waited ${TIMEOUT}ms")
     }
 
-    fun returnToHub() {
+    fun activate(selector: BySelector, description: String, container: BySelector? = null) = journey(description) {
+        if (container != null) reveal(selector, container, description)
+        val enabled = By.copy(selector).enabled(true).focusable(true)
+        val target = required(enabled, "$description enabled")
+        // TV Material Surface handles DPAD, not injected touchscreen taps. Request
+        // input focus through Compose's public accessibility bridge, then use the remote.
+        if (!target.isFocused) accessibilityAction(enabled, AccessibilityNodeInfo.ACTION_FOCUS, description)
+        required(By.copy(enabled).focused(true), "$description input focus")
+        requireJourney(device.pressDPadCenter(), "$description DPAD Center")
+    }
+
+    fun enterText(selector: BySelector, value: String, description: String, container: BySelector? = null) = journey(description) {
+        val field = if (container == null) required(selector, description) else reveal(selector, container, description)
+        field.text = value
+        required(By.copy(selector).text(value), "$description text applied")
+    }
+
+    private fun accessibilityAction(selector: BySelector, action: Int, description: String) {
+        val target = required(selector, description)
+        val id = target.resourceName ?: fail("$description has no exported resource ID; selector=$selector")
+        val desc = target.contentDescription
+        fun perform(node: AccessibilityNodeInfo): Boolean {
+            if (node.packageName?.toString() == PACKAGE && node.viewIdResourceName == id &&
+                node.contentDescription?.toString() == desc && node.isVisibleToUser) {
+                return node.performAction(action)
+            }
+            for (index in 0 until node.childCount) {
+                val child = node.getChild(index) ?: continue
+                if (perform(child)) return true
+            }
+            return false
+        }
+        waitFor("$description accessibility action=$action; selector=$selector") {
+            InstrumentationRegistry.getInstrumentation().uiAutomation.rootInActiveWindow?.let(::perform) == true
+        }
+    }
+
+    fun openCategory(name: String) = journey("Category $name") {
+        val grid = By.res("category-grid")
+        required(grid, "Category grid")
+        activate(By.res("category-$name"), "Fixture category $name", grid)
+    }
+
+    fun returnToHub() = journey("Return to Hub") {
         repeat(8) {
-            if (device.hasObject(By.res("hub"))) return
-            device.pressBack()
-            device.waitForIdle()
+            if (device.wait(Until.hasObject(By.res("hub")), TRANSITION_TIMEOUT)) return@journey
+            requireJourney(device.pressBack(), "Back toward Hub")
         }
         required(By.res("hub"), "Return to Hub")
     }
 
-    private fun reveal(selector: BySelector): UiObject2 {
-        repeat(10) {
-            device.findObject(selector)?.let { return it }
-            required(By.res("source-setup"), "Setup form").scroll(Direction.DOWN, 0.6f)
-            device.wait(Until.hasObject(selector), 1_000L)
+    private fun reveal(selector: BySelector, container: BySelector, description: String): UiObject2 {
+        // Allow composition/focus restoration to settle before scrolling. A one-shot
+        // lookup followed only by DOWN can skip a field during the form transition.
+        device.wait(Until.findObject(selector), TRANSITION_TIMEOUT)?.let { return it }
+        val deadline = SystemClock.uptimeMillis() + TIMEOUT
+        for (direction in listOf(Direction.UP, Direction.DOWN)) {
+            for (attempt in 0 until 12) {
+                if (SystemClock.uptimeMillis() >= deadline) fail("$description; selector=$selector; scroll deadline")
+                val list = required(container, "$description scroll container")
+                val canScroll = list.scroll(direction, 0.35f)
+                device.wait(Until.findObject(selector), TRANSITION_TIMEOUT)?.let { return it }
+                if (!canScroll) break
+            }
         }
-        return required(selector, "Setup control")
+        return required(selector, "$description after scrolling $container")
     }
 
     private fun waitFor(description: String, predicate: () -> Boolean) {
@@ -182,14 +243,38 @@ internal class S2Fixture : Closeable {
             if (predicate()) return
             SystemClock.sleep(100)
         }
-        error("S2 timeout: $description")
+        fail("Timeout after ${TIMEOUT}ms: $description")
+    }
+
+    fun requireJourney(condition: Boolean, description: String) {
+        if (!condition) fail(description)
+    }
+
+    fun <T> journey(description: String, action: () -> T): T = try {
+        action()
+    } catch (failure: Exception) {
+        if (failure.message?.contains("Current UI hierarchy:") == true) throw failure
+        fail("$description: ${failure.message}", failure)
+    }
+
+    fun fail(description: String, cause: Throwable? = null): Nothing {
+        val hierarchy = try {
+            ByteArrayOutputStream().use { output ->
+                device.dumpWindowHierarchy(output)
+                output.toString("UTF-8")
+            }
+        } catch (failure: Exception) {
+            "<hierarchy dump failed: ${failure.message}>"
+        }
+        throw IllegalStateException("S2 missing required journey: $description\nCurrent UI hierarchy:\n$hierarchy", cause)
     }
 
     override fun close() = server.close()
 
     companion object {
         const val PACKAGE = "dev.lumenara.tv"
-        const val TIMEOUT = 30_000L
+        const val TIMEOUT = 90_000L
+        private const val TRANSITION_TIMEOUT = 3_000L
 
         fun requireEmulator(device: UiDevice) {
             // Intentionally narrower than the host gate. Keep in sync with the reviewed allowlist.
