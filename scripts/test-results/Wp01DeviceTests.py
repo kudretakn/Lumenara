@@ -168,7 +168,7 @@ def run_device(args):
     deadline = Deadline(args.total_timeout, args.artifact_reserve)
     inventory = {"results": {}, "errors": ["No test inventory"]}
     full_inventory = inventory
-    attempts, setup_errors, commands = [], [], []
+    attempts, setup_errors, commands, warnings = [], [], [], []
     allowed = json.loads(Path(args.allowed_skips).read_text(encoding="utf-8"))
     if not isinstance(allowed, dict) or any(not isinstance(v, str) or not v.strip() for v in allowed.values()):
         raise GateError("Allowed skips must map exact Class#method IDs to nonempty reasons")
@@ -271,8 +271,25 @@ def run_device(args):
         return parsed
 
     try:
+        # Buffer capacity is diagnostic only. Some images reject resizing while
+        # booting (or permanently); never turn that into a setup failure.
+        if command("logcat-size", ["logcat", "-G", "16M"], 5)[1] != 0:
+            boot_ends = time.monotonic() + min(5, deadline.remaining())
+            booted = False
+            poll = 0
+            while time.monotonic() < boot_ends:
+                poll += 1
+                log, code = command("logcat-size-boot-" + str(poll),
+                                    ["shell", "getprop", "sys.boot_completed"],
+                                    min(2, max(0.001, boot_ends - time.monotonic())))
+                if code == 0 and log.read_text(encoding="utf-8", errors="replace").strip() == "1":
+                    booted = True
+                    break
+                time.sleep(min(0.5, max(0, boot_ends - time.monotonic())))
+            if not booted or command("logcat-size-retry", ["logcat", "-G", "16M"], 5)[1] != 0:
+                warnings.append("Could not enlarge logcat buffer to 16M; continuing with the existing buffer"
+                                + (" (device boot not confirmed)" if not booted else " (retry failed)"))
         for name, argv in [
-            ("logcat-size", ["logcat", "-G", "16M"]),
             ("logcat-clear", ["logcat", "-c"]),
             ("animation-window", ["shell", "settings", "put", "global", "window_animation_scale", "0"]),
             ("animation-transition", ["shell", "settings", "put", "global", "transition_animation_scale", "0"]),
@@ -351,12 +368,14 @@ def run_device(args):
              for test, status in sorted(final.items())]
     lines += [("GATE  " if error.startswith(("Failed test:", "Timed out test:", "Unexpected skip:", "No passing tests")) else "INFRA  ")
               + error for error in errors]
+    lines += ["WARNING  " + warning for warning in warnings]
     (out / "summary.txt").write_text("\n".join(lines) + "\n", encoding="utf-8")
     report = {"schema_version": 1, "success": not errors, "inventory": inventory,
               "full_inventory": full_inventory,
               "shard": {"count": args.num_shards, "index": args.shard_index, "algorithm": ALGORITHM},
               "test_timeout_seconds": args.test_timeout,
-              "attempts": attempts, "results": final, "errors": errors, "allowed_skips": allowed,
+              "attempts": attempts, "results": final, "errors": errors, "warnings": warnings,
+              "allowed_skips": allowed,
               "commands": commands, "elapsed_seconds": round(time.monotonic() - deadline.started, 3),
               "single_run": args.single_run,
               "total_timeout_seconds": args.total_timeout, "artifact_reserve_seconds": args.artifact_reserve}

@@ -42,7 +42,9 @@ jobs:
       - name: Verify WP01 gate fixtures
         env:
           WP01_PWSH: pwsh
-        run: python3 -m unittest discover -s scripts/test-results -p 'Wp01*Test.py' -v
+        run: |
+          python3 -m pip install -r scripts/test-results/Wp01TestRequirements.txt
+          python3 -m unittest discover -s scripts/test-results -p 'Wp01*Test.py' -v
       - uses: actions/setup-java@v4
         with:
           distribution: temurin

@@ -13,8 +13,9 @@ on:
         default: false
 
 concurrency:
-  group: android-${{ github.ref }}
-  cancel-in-progress: true
+  # Isolate main runs so neither running nor pending SHAs lose release evidence.
+  group: android-${{ github.ref }}-${{ github.ref == 'refs/heads/main' && github.run_id || 'shared' }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 
 env:
   WP10_NDK_VERSION: '28.2.13676358'
@@ -37,6 +38,7 @@ jobs:
         env:
           WP01_PWSH: pwsh
         run: |
+          python3 -m pip install -r scripts/test-results/Wp01TestRequirements.txt
           python3 -B -m unittest discover -s scripts/test-results -p 'Wp01*Test.py' -v
           python3 -B -m unittest discover -s app/src/test/python -p 'Wp*Test.py' -v
       - name: Require reviewed dependency locks and checksums
@@ -330,6 +332,9 @@ jobs:
     if: always()
     needs: [build, optimized-build, debug-device, qa-smoke]
     runs-on: ubuntu-latest
+    permissions:
+      contents: read
+      actions: read
     steps:
       - uses: actions/checkout@v4
       - name: Download every API36 debug shard report
@@ -340,4 +345,5 @@ jobs:
       - name: Require every build and device matrix result
         env:
           WP10_NEEDS: ${{ toJSON(needs) }}
-        run: python3 scripts/Wp10DeviceGate.py --shard-reports device-shards --num-shards ${{ env.DEBUG_API36_SHARDS }}
+          GH_TOKEN: ${{ github.token }}
+        run: python3 scripts/Wp10DeviceGate.py --shard-reports device-shards --num-shards ${{ env.DEBUG_API36_SHARDS }} --download-run-id '${{ github.run_id }}' --repository '${{ github.repository }}'
