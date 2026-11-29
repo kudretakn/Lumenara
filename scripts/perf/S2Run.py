@@ -33,9 +33,9 @@ def one(paths, description):
     return paths[0]
 
 
-def run(command, log=None, timeout=1200):
+def run(command, log=None, timeout=1200, append=False):
     if log:
-        with Path(log).open("w") as stream:
+        with Path(log).open("a" if append else "w") as stream:
             result = subprocess.run([str(p) for p in command], cwd=ROOT, stdout=stream,
                                     stderr=subprocess.STDOUT, timeout=timeout)
         if result.returncode:
@@ -45,6 +45,22 @@ def run(command, log=None, timeout=1200):
         return ""
     return subprocess.run([str(p) for p in command], cwd=ROOT, check=True, text=True,
                           capture_output=True, timeout=timeout).stdout
+
+
+def generate_profiles(gradle, output):
+    # Equivalent to :app:tasks --all | grep -i baselineprofile, without a shell
+    # pipeline hiding a Gradle failure. Retain the full listing as an artifact too.
+    task_log = output / "baseline-profile-tasks.log"
+    run([*gradle, ":app:tasks", "--all"], task_log)
+    matches = [line for line in task_log.read_text().splitlines()
+               if "baselineprofile" in line.lower()]
+    diagnostic = ":app:tasks --all | grep -i baselineprofile\n" + "\n".join(matches) + "\n"
+    print(diagnostic, flush=True)
+    generation_log = output / "generation.log"
+    generation_log.write_text(diagnostic)
+    # Plugin 1.5.0 uses an empty variant suffix when mergeIntoMain=true.
+    run([*gradle, "-Pandroid.testInstrumentationRunnerArguments.class=dev.lumenara.baselineprofile.BaselineProfileGenerator",
+         ":app:generateBaselineProfile"], generation_log, append=True)
 
 
 def execute(output, source_sha, ci_url):
@@ -69,9 +85,7 @@ def execute(output, source_sha, ci_url):
     hands = [ROOT / "app/src/main/baseline-prof.txt", ROOT / "app/src/main/startup-prof.txt"]
     saved = {path: path.read_bytes() for path in hands}
     try:
-        # Plugin 1.5.0's release-specific task; never use the all-variant aggregate task.
-        run([*gradle, "-Pandroid.testInstrumentationRunnerArguments.class=dev.lumenara.baselineprofile.BaselineProfileGenerator",
-             ":app:generateReleaseBaselineProfile"], output / "generation.log")
+        generate_profiles(gradle, output)
         candidates = ROOT / "app/src/main/generated/baselineProfiles"
         for name in ("baseline-prof.txt", "startup-prof.txt"):
             path = candidates / name

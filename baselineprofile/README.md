@@ -95,25 +95,32 @@ ANDROID_SERIAL=emulator-5580 python3 -B scripts/perf/S2Run.py \
 ```
 
 The runner refuses stale candidate/build/output directories, passes the host gate,
-collects with `:app:generateReleaseBaselineProfile`, copies candidates/raw profiles
+logs `:app:tasks --all | grep -i baselineprofile` before collection (using the same
+WP20 opt-in flags), collects with `:app:generateBaselineProfile`, copies candidates/raw profiles
 and logs to the artifact directory, then builds the optimized comparison APK.
 It removes generated source candidates in `finally`, including on failures and
 normal timeout termination, and restores/checks the two hand files. Forced host
 termination may prevent cleanup: inspect the generated directory after any abrupt
 stop before ordinary builds. No runner operation commits, pushes or promotes rules.
 
-For collection alone, after dependency bootstrap, the release-specific command is:
+For collection alone, after dependency bootstrap, the command is:
 
 ```sh
 ANDROID_SERIAL=emulator-5580 ./gradlew --no-configuration-cache \
   --dependency-verification=strict -Pwp20.generateProfiles=true \
   -Pandroid.testInstrumentationRunnerArguments.class=dev.lumenara.baselineprofile.BaselineProfileGenerator \
-  :app:generateReleaseBaselineProfile
+  :app:generateBaselineProfile
 ```
 
 This direct command leaves source candidates in place: archive and remove only the
-generated directory before ordinary builds. Do not use the aggregate generation
-task (it could include QA). The non-minified release-derived collection APK retains
+generated directory before ordinary builds. Plugin 1.5.0 registers the aggregate
+`generateBaselineProfile` when `mergeIntoMain=true`: its consumer task registration
+uses an empty variant suffix and the `main` source folder. It does not register
+`generateReleaseBaselineProfile` in this configuration. The aggregate merges enabled
+producer variants, so its candidates can include QA journeys as well as release.
+The full task listing is retained in `baseline-profile-tasks.log`; the filtered
+listing is printed to CI output and prepended to `generation.log`.
+The non-minified release-derived collection APK retains
 emulator native libraries; its performance is not release evidence.
 
 ## Opt-in CI and compilation comparison
@@ -144,6 +151,12 @@ bootstrap its real evidence; never disable verification or hand-edit a lock.
 shrinking, is non-debuggable/profileable, is signed by the plugin's CI debug key
 when release has no signing configuration, and retains emulator native libraries.
 It is an explicit **x86_64 experiment artifact**, not a shipping ARM release.
+The pinned plugin names the release benchmark variant `benchmarkRelease`, so the
+assembly tasks remain `:app:assembleBenchmarkRelease` and
+`:baselineprofile:assembleBenchmarkRelease`. Its connected instrumentation task is
+`:baselineprofile:connectedBenchmarkReleaseAndroidTest` (device + variant +
+`AndroidTest`). S2 deliberately invokes that producer APK's instrumentation via
+serial-scoped `adb shell am instrument` after installation to preserve the fixture.
 The runner requires a nonempty R8 mapping, manifest identity, packaged baseline
 and x86_64 ABI, then installs with `-r` to preserve the fixture. It never compares
 collection or QA timings. Both arms use the exact same installed APK/DEX, signing,
