@@ -13,6 +13,16 @@ with state.open("a") as calls:
     calls.write(json.dumps(args) + "\n")
 if args == ["devices"]:
     print("List of devices attached\nemulator-5580\tdevice")
+elif "-G" in args or "sys.boot_completed" in args:
+    key = "logcat_size" if "-G" in args else "boot_completed"
+    responses = fixture.get(key, [{"text": "1" if key == "boot_completed" else "", "exit_code": 0}])
+    calls = [json.loads(line) for line in state.read_text().splitlines()]
+    index = sum(("-G" in call if key == "logcat_size" else "sys.boot_completed" in call)
+                for call in calls) - 1
+    response = responses[min(index, len(responses) - 1)]
+    time.sleep(response.get("sleep", 0))
+    print(response.get("text", ""), flush=True)
+    sys.exit(response.get("exit_code", 0))
 elif "instrument" in args:
     if "log" in args:
         attempt = fixture["inventory"]

@@ -81,7 +81,11 @@ SIGQUIT Java dump; if the process has already died, `instrument-*-timeout.txt`
 records that fact and the logcat snapshot retains crash evidence. These diagnostic
 commands take at most 20 seconds together and share the original deadline, using
 at most a quarter of the remaining artifact time. Their files and command exits
-are retained in the JSON report. Device setup increases the logcat buffer to 16 MiB.
+are retained in the JSON report. Device setup tries to increase the logcat buffer
+to 16 MiB. On failure it polls `sys.boot_completed` for up to 5 seconds, then
+retries once after boot completes; each resize attempt has a 5-second cap.
+Persistent failure or unconfirmed boot adds a `warnings` entry in the JSON report
+and a `WARNING` line in the summary, then tests continue with the existing buffer.
 This also covers hangs that a JUnit method timeout cannot interrupt. Nothing clears
 app data or reinstalls APKs between tests. Each normal failure or timeout gets at
 most one retry after the shard's first pass. Normal failures can become visible
@@ -111,6 +115,12 @@ report per shard index, identical valid full inventories, and each shard's inven
 and actual final results to equal its recomputed partition. It rejects overlaps and
 requires their union to equal the full inventory. Missing artifacts, omitted tests,
 inconsistent discovery, failing reports and unreviewed skips fail closed.
+If the initial report count differs from the expected shard count, the aggregate
+waits 10 seconds and re-downloads this run's matching artifacts, up to three times.
+Each retry uses a fresh directory and logs the artifact names and report paths
+found. Downloads have a 120-second timeout. Missing or extra reports after the
+final retry still fail; complete reports go through the same strict validation,
+and failed test verdicts are never retried by the aggregate.
 
 To increase parallelism, update `DEBUG_API36_SHARDS` and the API36 matrix rows in
 `android.yml` together, with indices `0..N-1` and unique `-sINDEX` artifact suffixes.
@@ -169,11 +179,14 @@ alongside setup, protocol and runner errors.
 ## Validation without Gradle or a device
 
 ```sh
+python3 -m pip install -r scripts/test-results/Wp01TestRequirements.txt
 python3 -m unittest discover -s scripts/test-results -p 'Wp01*Test.py' -v
 WP01_PWSH=/path/to/pwsh python3 -m unittest discover -s scripts/test-results -p 'Wp01*Test.py' -v
 ```
 
 `Wp01Fixtures.json` contains raw Android protocol fixtures.
+`Wp01CiGatesTest.py` uses PyYAML to check workflow concurrency and fixtures to
+exercise late/missing shard downloads without GitHub, devices, or real waits.
 `Wp01FakeAdb.py` records argv and replays them without contacting a device.
 Tests drive the real Bash and PowerShell launchers, including paths with spaces,
 QA parameters, timeout/collection deadlines, and compare statuses/errors.
@@ -190,6 +203,13 @@ A previous green run, a PR merge SHA, another branch or another SHA is
 insufficient. Check again immediately before publish. The workflow token needs
 `actions: read`; main protection and the aggregate device job remain required.
 Manual dispatch retains CI-signed experimental artifacts and never publishes.
+
+Android CI gives each run on `refs/heads/main` its own concurrency group using
+`github.run_id`, with cancellation disabled. A later main push cannot cancel a
+running run or replace a pending run for the tagged SHA, so every main SHA can
+finish producing the exact-commit evidence required by the release gate. PR runs
+share a group per PR ref and cancel superseded runs. The exact-SHA release check
+remains strict; it never substitutes another main commit's green run.
 
 `Wp01ReleaseGate.py` holds the original certificate fingerprint, unchanged from
 the previous release workflow. CI verifies the APK signature using apksigner and

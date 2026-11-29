@@ -28,11 +28,12 @@ def protocol(tests, status=0):
 
 class Wp01ShardsTest(unittest.TestCase):
     def launch(self, tests, overrides=None, count=1, index=0, timeout=2, total=60, reserve=5,
-               diagnostics=None):
+               diagnostics=None, setup=None):
         fixture = {"inventory": protocol(tests),
                    "per_test": {test: [protocol([test])] for test in tests}}
         fixture["per_test"].update(overrides or {})
         fixture["diagnostics"] = diagnostics or {}
+        fixture.update(setup or {})
         with tempfile.TemporaryDirectory(prefix="Wp01 shard ") as directory:
             temp = Path(directory)
             fixture_file = temp / "fixtures.json"
@@ -59,6 +60,46 @@ class Wp01ShardsTest(unittest.TestCase):
                              (out / "shard-tests.txt").read_text().splitlines())
             calls = [json.loads(line) for line in state.read_text().splitlines()]
             return report, calls, (out / "summary.txt").read_text()
+
+    def test_logcat_resize_is_best_effort_and_retries_only_after_boot(self):
+        test = "example.A#passes"
+        failure = {"text": "failed to set the log size", "exit_code": 1}
+        for name, setup, sizes, boots, warning in [
+            ("normal", {}, 1, 0, False),
+            ("recovers", {"logcat_size": [failure, {"exit_code": 0}],
+                          "boot_completed": [{"text": "0"}, {"text": "1"}]}, 2, 2, False),
+            ("unsupported", {"logcat_size": [failure]}, 2, 1, True),
+            ("boot-hangs", {"logcat_size": [failure],
+                            "boot_completed": [{"sleep": 60}]}, 1, None, True),
+        ]:
+            with self.subTest(name=name):
+                report, calls, summary = self.launch([test], setup=setup)
+                self.assertTrue(report["success"], report["errors"])
+                self.assertEqual([], report["errors"])
+                self.assertEqual({test: "PASS"}, report["results"])
+                self.assertEqual(warning, bool(report["warnings"]))
+                self.assertEqual(warning, "WARNING  Could not enlarge logcat buffer" in summary)
+                resize_calls = [i for i, call in enumerate(calls) if "-G" in call]
+                boot_calls = [i for i, call in enumerate(calls) if "sys.boot_completed" in call]
+                self.assertEqual(sizes, len(resize_calls))
+                if boots is None:
+                    self.assertTrue(boot_calls)
+                else:
+                    self.assertEqual(boots, len(boot_calls))
+                if sizes == 2:
+                    self.assertLess(resize_calls[0], boot_calls[0])
+                    self.assertLess(boot_calls[-1], resize_calls[-1])
+                self.assertLess(resize_calls[-1], next(i for i, call in enumerate(calls)
+                                                     if "instrument" in call))
+                size_commands = [c for c in report["commands"] if c["name"].startswith("logcat-size")]
+                self.assertEqual(0 if name == "normal" else 1, size_commands[0]["exit_code"])
+                if name == "unsupported":
+                    self.assertEqual(1, size_commands[-1]["exit_code"])
+                elif name == "recovers":
+                    self.assertEqual(0, size_commands[-1]["exit_code"])
+                elif name == "boot-hangs":
+                    self.assertTrue(all(c["exit_code"] == 124 for c in size_commands[1:]))
+                self.assertLess(report["elapsed_seconds"], 15)
 
     def test_every_test_runs_once_across_three_real_launcher_shards(self):
         tests = [f"dev.lumenara.tv.Class{i}#method{j}" for i in range(6) for j in range(i % 3 + 1)]
