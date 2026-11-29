@@ -188,7 +188,7 @@ class Wp02OptimizedSmokeTest {
             settleUi()
             val beforeVlc = frameCount("vlc")
             val reusedVlc = vlcCheckpoint()
-            // Also require a frame after detach/stop/reattach on the retained native player.
+            // Also require a frame after stop/new input on the retained player and output.
             device.pressDPadDown()
             awaitVlcFrame("VLC channel change", reusedVlc)
             awaitFrame("vlc", beforeVlc)
