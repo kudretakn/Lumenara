@@ -39,6 +39,7 @@ import dev.lumenara.design.*
 import androidx.compose.ui.draw.alpha
 import kotlinx.coroutines.flow.*
 import kotlinx.coroutines.Dispatchers
+import kotlin.math.roundToInt
 
 @Composable
 internal fun Poster(model: LibraryModel, item: Item, modifier: Modifier,
@@ -117,7 +118,10 @@ private fun HubChannelShelf(
     focus: () -> Unit,
     detailsReady: Boolean,
     artworkReady: Boolean,
+    visibleDemand: Boolean,
 ) {
+    val imageWidth = with(LocalDensity.current) { 150.dp.roundToPx() }
+    val imageHeight = (imageWidth * 9f / 16f).roundToInt()
     val shelf = rememberLazyListState()
     val visibleIds by remember(shelf) { derivedStateOf { shelf.layoutInfo.visibleItemsInfo.map { it.key }.toSet() } }
     val visibleRows = remember(rows, visibleIds) { rows.filter { it.id in visibleIds } }
@@ -131,19 +135,15 @@ private fun HubChannelShelf(
     HubShelf("SON KANAL", "channel-shelf-Son kanal", shelf) {
         items(rows, key = { it.id }) { item ->
             val current = programmes[item.id]
-            val logo = wp05ResolvedHubImage(item.id, item.logo) {
-                model.awaitFirstDraw()
-                s36ResolveArtwork(S36ArtworkSurface.CHANNEL, android.os.SystemClock::elapsedRealtime, Perf::duration) {
-                    Wp05HubImage(model.repo.poster(item))
-                }
-            }
+            val logo = s5HubImage(model, item, S36ArtworkSurface.CHANNEL,
+                visibleDemand && item.id in visibleIds)
             val latestPlay by rememberUpdatedState(play)
             val latestRows by rememberUpdatedState(rows)
             val latestFocus by rememberUpdatedState(focus)
             val click = remember(item) { { latestPlay(item, latestRows) } }
             val onFocus = remember { { latestFocus() } }
-            val artwork: @Composable BoxScope.() -> Unit = remember(model, item, logo, artworkReady) {
-                { HubArtwork(model, item, logo, artworkReady, channel = true) }
+            val artwork: @Composable BoxScope.() -> Unit = remember(model, item, logo, artworkReady, imageWidth, imageHeight) {
+                { HubArtwork(model, item, logo, artworkReady, imageWidth, imageHeight, channel = true) }
             }
             Column(Modifier.width(150.dp), verticalArrangement = Arrangement.spacedBy(Spacing.unit)) {
                 HubShelfTile(Wp17PosterCard.from(item), click, onFocus,
@@ -165,7 +165,9 @@ private fun HubChannelShelf(
 
 @Composable
 private fun HubResumeShelf(model: LibraryModel, rows: List<Item>, open: (Item) -> Unit, focus: () -> Unit,
-    detailsReady: Boolean, artworkReady: Boolean) {
+    detailsReady: Boolean, artworkReady: Boolean, visibleDemand: Boolean) {
+    val imageWidth = with(LocalDensity.current) { 180.dp.roundToPx() }
+    val imageHeight = (imageWidth * 9f / 16f).roundToInt()
     val shelf = rememberLazyListState()
     val visibleIds by remember(shelf) { derivedStateOf { shelf.layoutInfo.visibleItemsInfo.map { it.key }.toSet() } }
     HubShelf("KALDIĞIN YERDEN DEVAM ET", "shelf-Kaldığın yerden devam et", shelf) {
@@ -179,13 +181,8 @@ private fun HubResumeShelf(model: LibraryModel, rows: List<Item>, open: (Item) -
             }.collectAsStateWithLifecycle(null, context = Dispatchers.Main.immediate)
             val duration = continuing?.duration ?: observedMark?.duration ?: 0L
             val position = continuing?.position ?: observedMark?.position ?: 0L
-            val backdrop = wp05ResolvedHubImage(item.id, item.backdrop, item.logo) {
-                model.awaitFirstDraw()
-                // Listing backdrops can be absent even when a provider poster is available.
-                s36ResolveArtwork(S36ArtworkSurface.RESUME, android.os.SystemClock::elapsedRealtime, Perf::duration) {
-                    wp05ResolveHubImage({ model.repo.backdrop(item) }, { model.repo.poster(item) })
-                }
-            }
+            val backdrop = s5HubImage(model, item, S36ArtworkSurface.RESUME,
+                visibleDemand && item.id in visibleIds)
             val caption = remember(continuing, position, duration) {
                 val remaining = if (duration > 0) {
                     "${((duration - position).coerceAtLeast(0) + 59_999) / 60_000} dk kaldı"
@@ -197,9 +194,9 @@ private fun HubResumeShelf(model: LibraryModel, rows: List<Item>, open: (Item) -
             val latestFocus by rememberUpdatedState(focus)
             val click = remember(item) { { latestOpen(item) } }
             val onFocus = remember { { latestFocus() } }
-            val artwork: @Composable BoxScope.() -> Unit = remember(model, item, backdrop, position, duration, artworkReady) {
+            val artwork: @Composable BoxScope.() -> Unit = remember(model, item, backdrop, position, duration, artworkReady, imageWidth, imageHeight) {
                 {
-                    HubArtwork(model, item, backdrop, artworkReady)
+                    HubArtwork(model, item, backdrop, artworkReady, imageWidth, imageHeight)
                     if (duration > 0) ProgressLine(
                         position.toFloat() / duration,
                         Modifier.align(Alignment.BottomStart),
@@ -221,14 +218,16 @@ private fun HubResumeShelf(model: LibraryModel, rows: List<Item>, open: (Item) -
 /** Address resolution, loader initialization and Coil loading are all pending artwork. */
 @Composable
 private fun HubArtwork(model: LibraryModel, item: Item, image: Wp05HubImage?, artworkReady: Boolean,
-    channel: Boolean = false) {
+    width: Int, height: Int, channel: Boolean = false) {
     val showImage = artworkReady && image?.address != null
     key(item.id) {
         val pendingModifier = if (!showImage) Modifier.wp05HubImageDraw(image, image != null && image.address == null)
             else Modifier
         if (channel) {
-            if (showImage) Wp05HubChannelArtwork(model, item, checkNotNull(image?.address))
-            else ChannelLogo(model, item, null, Modifier.fillMaxSize().then(pendingModifier))
+            if (showImage) Wp05HubChannelArtwork(item, checkNotNull(image?.address), width, height)
+            else ChannelLogo(model, item, null, Modifier.fillMaxSize().then(pendingModifier),
+                allowHttp = LocalS5ArtworkPermissions.current?.get(item.source) == true,
+                decodeSize = (width * .7f).roundToInt())
         } else Box(Modifier.fillMaxSize().then(pendingModifier).background(LumenColors.surface2),
             contentAlignment = Alignment.BottomStart) {
             Text(item.title, Modifier.padding(Spacing.cardGap), style = LumenType.label,
@@ -237,7 +236,7 @@ private fun HubArtwork(model: LibraryModel, item: Item, image: Wp05HubImage?, ar
                 contentDescription = null, modifier = Modifier.align(Alignment.TopEnd).padding(Spacing.cardGap),
                 tint = LumenColors.textPrimary.copy(alpha = .4f))
             if (showImage) Artwork(model, item, image?.address, Modifier.fillMaxSize(),
-                contentScale = ContentScale.Crop, role = checkNotNull(image).role, showFallback = false)
+                contentScale = ContentScale.Crop, role = checkNotNull(image).role, width = width, height = height, showFallback = false)
         }
     }
 }
@@ -248,21 +247,17 @@ private fun HubNavigationCard(
     modifier: Modifier, compact: Boolean, loading: Boolean, update: Boolean,
     artworkItem: Item?, artworkReady: Boolean, click: () -> Unit,
 ) {
-    val backdrop = wp05ResolvedHubImage(artworkItem?.id, artworkItem?.backdrop) {
-        model.awaitFirstDraw()
-        // Only a real wide image is eligible; never substitute a channel logo or poster.
-        s36ResolveArtwork(S36ArtworkSurface.NAVIGATION, android.os.SystemClock::elapsedRealtime, Perf::duration) {
-            Wp05HubImage(artworkItem?.let { model.repo.backdrop(it) }?.takeIf(String::isNotBlank), "backdrop")
-        }
-    }
+    val (demand, demandModifier) = rememberS5ArtworkDemand(!compact)
+    val backdrop = s5HubImage(model, artworkItem, S36ArtworkSurface.NAVIGATION, !compact && demand.visible)
     val pendingImage = !compact && (backdrop == null || (backdrop?.address != null && !artworkReady))
     val trackedModifier = if (!compact && (pendingImage || backdrop?.address == null))
         modifier.wp05HubImageDraw(artworkItem?.id, !pendingImage) else modifier
-    FocusCard(click, trackedModifier, focusedScale = Motion.hubFocusScale) {
+    FocusCard(click, trackedModifier.then(demandModifier), focusedScale = Motion.hubFocusScale) {
         if (!compact && backdrop?.address != null && artworkReady) {
             Box(Modifier.fillMaxSize().clip(RoundedCornerShape(Radii.card))) {
                 Artwork(model, artworkItem, backdrop?.address, Modifier.align(Alignment.CenterEnd).fillMaxHeight().fillMaxWidth(.6f),
-                    contentScale = ContentScale.Crop, role = "backdrop")
+                    contentScale = ContentScale.Crop, role = "backdrop",
+                    width = (demand.size.width * .6f).roundToInt(), height = demand.size.height)
                 Box(Modifier.fillMaxSize().background(Brush.horizontalGradient(listOf(
                     LumenColors.surface2, LumenColors.surface2.copy(alpha = .65f),
                 ))))
@@ -382,7 +377,7 @@ internal fun Home(
             restored = true
         }
     }
-    CompositionLocalProvider(LocalWp05HubDraw provides hubDraw) {
+    S5HubArtworkScope(model, hubDraw) {
         LazyColumn(Modifier.fillMaxSize().testTag("hub").reportScrollPosition(list)
             .onFocusChanged { S1HubFocus.changed(it.hasFocus); hasHubFocus = it.hasFocus }.focusRestorer().focusGroup()
             .onGloballyPositioned { hubDraw.viewport = it.boundsInWindow() }.drawWithContent {
@@ -442,7 +437,7 @@ internal fun Home(
                                 update = route == LibraryRoute.Settings && update != null,
                                 compact = row == 1,
                                 loading = index < 3 && counts == null && totals !is ScreenUiState.Error,
-                                artworkReady = artworkReady,
+                                artworkReady = firstDrawn && artworkReady,
                                 artworkItem = when (index) {
                                     0 -> recent.firstOrNull()
                                     1 -> resume.firstOrNull { it.kind == "MOVIE" }
@@ -472,12 +467,14 @@ internal fun Home(
             }
             if (shelvesComposed && recent.isNotEmpty()) item(key = "recent-live") {
                 HubChannelShelf(model, recent, play, { focused = "recent" },
-                    localDrawn && "recent-live" in visibleShelves, firstDrawn && artworkReady)
+                    localDrawn && "recent-live" in visibleShelves, firstDrawn && artworkReady,
+                    "recent-live" in visibleShelves)
             }
             if (shelvesComposed && resume.isNotEmpty()) item(key = "resume") {
                 Box(Modifier.padding(top = if (recent.isNotEmpty()) Spacing.cardGap else 0.dp)) {
                     HubResumeShelf(model, resume, open, { focused = "resume" },
-                        localDrawn && "resume" in visibleShelves, firstDrawn && artworkReady)
+                        localDrawn && "resume" in visibleShelves, firstDrawn && artworkReady,
+                        "resume" in visibleShelves)
                 }
             }
             if (hubError) item { Wp17ScreenError(model::retryHub, requestFocus = false) }

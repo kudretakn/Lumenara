@@ -16,10 +16,13 @@ internal class Wp05HubDraw {
     }
     private val images = mutableStateListOf<Image>()
     private val reported = mutableSetOf<String>()
+    // Installed by the Home artwork scope; the callback posts outside traversal.
+    var s5ShellDraw: (() -> Unit)? = null
     var viewport = Rect.Zero
     fun add(image: Image) { images.add(image) }
     fun remove(image: Image) { images.remove(image) }
     fun onDraw(rowsReady: Boolean, countsReady: Boolean, focusReady: Boolean, emit: (String) -> Unit) {
+        s5ShellDraw?.let { callback -> s5ShellDraw = null; callback() }
         fun report(stage: String, ready: Boolean) { if (ready && reported.add(stage)) emit(stage) }
         val local = rowsReady && countsReady && focusReady
         val artwork = rowsReady && artworkDrawn()
