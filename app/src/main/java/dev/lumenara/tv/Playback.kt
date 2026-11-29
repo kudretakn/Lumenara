@@ -123,6 +123,7 @@ internal fun Video(
                     videoOutput = this
                 }
             },
+            onRelease = { it.player = null },
             update = {
                 it.isFocusable = false
                 it.isFocusableInTouchMode = false

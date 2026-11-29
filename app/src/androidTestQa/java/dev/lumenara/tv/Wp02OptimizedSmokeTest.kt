@@ -204,6 +204,7 @@ class Wp02OptimizedSmokeTest {
             val beforeReturn = frameCount("media3")
             device.pressDPadUp()
             awaitFrame("media3", beforeReturn)
+            assertNoEglConnectionFailure("VLC -> Media3", reusedVlc)
 
             val returnedVlc = vlcCheckpoint()
             activatePlayerOption("switch Media3 back to VLC", "Motor: Media3/VLC")
@@ -488,7 +489,7 @@ class Wp02OptimizedSmokeTest {
     private data class VlcCheckpoint(val frames: Int, val lines: Int)
 
     private fun vlcLog() = device.executeShellCommand(
-        "logcat -d --pid=${Process.myPid()} -s LumenaraVlc:D VLC:E '*:S'"
+        "logcat -d --pid=${Process.myPid()} -s LumenaraVlc:D VLC:E libEGL:E '*:S'"
     ).lineSequence().filter { it.isNotBlank() }.toList()
 
     private fun vlcCheckpoint(): VlcCheckpoint {
@@ -502,24 +503,45 @@ class Wp02OptimizedSmokeTest {
         val diagnostics = { recent.takeLast(50).joinToString("\n") }
         // A successful x86 device trace took 14.5s from play() to its first frame.
         // Allow 30s for output creation and retain the original 60s displayed-frame budget.
-        // Concrete native vout errors still fail on the first poll, without using either budget.
+        // Stop may emit vout errors while it drains an old decoder after detach. Attribute
+        // those to cleanup, while checking every new play and every EGL connection failure.
         await("VLC decoded frame: $journey", 60_000, onTimeout = diagnostics) {
             val log = vlcLog()
             recent = log.drop(before.lines)
+            assertNoEglConnectionFailure(journey, recent)
+            var checkingInput = false
+            var inputLog = emptyList<String>()
+            recent.forEachIndexed { index, line ->
+                if (line.contains("play begin tid=")) {
+                    checkingInput = true
+                    inputLog = recent.drop(index)
+                }
+                if (line.contains("playback cleanup ") || line.contains("native-stop begin")) checkingInput = false
+                if (checkingInput && (line.contains("failed to create video output") ||
+                        line.contains("video output creation failed") || line.contains("buffer deadlock prevented"))) {
+                    fail("VLC video output failed before a decoded frame: $journey\n${diagnostics()}")
+                }
+            }
             // This per-input signal comes from displayedPictures > 0, independently of zap tokens.
             if (log.count { it.contains("playback first-frame ") } > before.frames) true else {
-                val voutError = recent.firstOrNull {
-                    it.contains("failed to create video output") || it.contains("video output creation failed") ||
-                        it.contains("buffer deadlock prevented")
-                }
-                if (voutError != null) fail("VLC video output failed before a decoded frame: $journey\n${diagnostics()}")
                 if (SystemClock.uptimeMillis() - began >= 30_000 &&
-                    recent.none { it.contains("playback vout count=") && !it.contains("vout count=0 ") }) {
+                    inputLog.none { it.contains("playback vout count=") && !it.contains("vout count=0 ") }) {
                     fail("VLC video output missing after 30s: $journey; no Vout>0 or decoded frame\n${diagnostics()}")
                 }
                 false
             }
         }
+    }
+
+    private fun assertNoEglConnectionFailure(journey: String, before: VlcCheckpoint) =
+        assertNoEglConnectionFailure(journey, vlcLog().drop(before.lines))
+
+    private fun assertNoEglConnectionFailure(journey: String, log: List<String>) {
+        val collision = log.firstOrNull {
+            it.contains("already connected to another API") || it.contains("cannot create EGL window surface") ||
+                it.contains("native_window_api_connect") && it.contains("failed")
+        }
+        assertNull("EGL output connection failed: $journey\n${log.takeLast(50).joinToString("\n")}", collision)
     }
 
     private fun await(label: String, timeout: Long = 30_000, onTimeout: () -> String = { "" }, ready: () -> Boolean) {

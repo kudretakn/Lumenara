@@ -21,6 +21,8 @@ internal class Wp18VlcPlayback(private val context: Context, private val model: 
     )
     var outputGeneration by mutableIntStateOf(0)
         private set
+    private var outputAdapter: VlcEngine? = null // Main only; disposal checks the exact layout.
+    private var outputLayout: VLCVideoLayout? = null
     var player by mutableStateOf<MediaPlayer?>(null)
         private set
     var activeMediaId by mutableStateOf<String?>(null)
@@ -47,7 +49,9 @@ internal class Wp18VlcPlayback(private val context: Context, private val model: 
 
     fun suspendOutput(surface: VLCVideoLayout) {
         requireMainThread()
+        outputAdapter?.suspendOutput(surface)
         surface.keepScreenOn = false
+        if (outputLayout !== surface) return
         playbackFocus?.close()
         playbackFocus = null
     }
@@ -56,6 +60,8 @@ internal class Wp18VlcPlayback(private val context: Context, private val model: 
         withContext(NonCancellable + Dispatchers.Main.immediate) {
             player = null
             activeMediaId = null
+            outputAdapter = null
+            outputLayout = null
         }
     }
     suspend fun run(item: Item, session: PlaybackOwnership, retry: LiveRetry, layout: VLCVideoLayout,
@@ -72,9 +78,10 @@ internal class Wp18VlcPlayback(private val context: Context, private val model: 
         val playbackScope = this
         android.util.Log.d("LumenaraVlc", "playback waiting for mutex retry=${retry.generation}")
         adapters.withAdapter { adapter ->
-            // A waiting attempt may have captured the layout of an adapter that just retired.
+            // A waiting attempt may have captured an output that cleanup just discarded.
             // Compose publishes a fresh layout and launches its replacement attempt.
             if (layoutGeneration != outputGeneration) return@withAdapter
+            val adapterOutputGeneration = adapter.outputGeneration
             android.util.Log.d("LumenaraVlc", "playback acquired mutex")
             session.awaitInputRelease()
             val inputRelease = session.holdInput()
@@ -191,6 +198,7 @@ internal class Wp18VlcPlayback(private val context: Context, private val model: 
                                         trackRevision++
                                     }
                                     MediaPlayer.Event.EncounteredError -> {
+                                        adapter.invalidateOutput()
                                         nativePlaying = false
                                         focusOwner.stopped(item.kind == "LIVE")
                                         if (item.kind == "LIVE") reconnect()
@@ -229,6 +237,8 @@ internal class Wp18VlcPlayback(private val context: Context, private val model: 
                         activeMediaId = item.id
                         mediaGeneration++
                         player = p
+                        outputAdapter = adapter
+                        outputLayout = surface
                         adapter.attachOutput(p, surface)
                         // libVLC may also call play() from its surface-created callback.
                         // Serialize that callback and the initial request on Main.
@@ -252,6 +262,7 @@ internal class Wp18VlcPlayback(private val context: Context, private val model: 
                                     withContext(Dispatchers.Main.immediate) {
                                         requireMainThread()
                                         if (!ownStop && p === player && session.owns(binding, bindingId)) {
+                                            adapter.firstFrame(p)
                                             watchdog.firstFrame()
                                             android.util.Log.i("LumenaraVlc", "playback first-frame generation=$mediaGeneration")
                                             Perf.transitions.zapFirstFrame(perfRequest, "vlc")
@@ -284,6 +295,7 @@ internal class Wp18VlcPlayback(private val context: Context, private val model: 
             } catch (e: CancellationException) {
                 throw e
             } catch (e: Exception) {
+                adapter.invalidateOutput()
                 android.util.Log.w("LumenaraVlc", "VLC playback failed: ${e.javaClass.simpleName}")
                 if (item.kind == "LIVE" && e is dev.lumenara.vlc.UnsupportedVlcInputException && unsupportedLive != null) {
                     // A sticky audio fallback must still allow HLS/DASH channels to use Media3.
@@ -328,13 +340,13 @@ internal class Wp18VlcPlayback(private val context: Context, private val model: 
                             }
                         } finally {
                             // stop() joins the old native input before its descriptor closes.
-                            // Keep the player and SurfaceViews for the next channel/retry.
+                            // Healthy live zaps retain the player and SurfaceViews. Failed
+                            // startup/disposal/abandoned stop requires a fresh native window.
                             try { adapter.stop() } finally {
                                 withContext(Dispatchers.Main.immediate) {
-                                    if (adapter.isRetired) {
-                                        // The worker may still own the old native Surface. Only retirement
-                                        // replaces the layout; healthy zaps retain the renderer and views.
+                                    if (adapter.outputGeneration != adapterOutputGeneration) {
                                         outputGeneration++
+                                        android.util.Log.d("LumenaraVlc", "output-replace generation=$outputGeneration retired=${adapter.isRetired}")
                                     }
                                     session.releaseInput(inputRelease)
                                 }

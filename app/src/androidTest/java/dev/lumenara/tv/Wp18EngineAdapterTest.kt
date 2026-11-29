@@ -132,9 +132,16 @@ class Wp18EngineAdapterTest {
                     throw AdapterStep(engine, step).failure(error, output)
                 }
             }
-            fun startVlc(journey: String) {
+            fun startVlc(journey: String, freshOutput: Boolean = false) {
                 onUi("VLC", "$journey: open TS input") {
                     exoView.visibility = View.GONE
+                    if (freshOutput) {
+                        val old = vlcView
+                        val parent = old.parent as ViewGroup
+                        parent.removeView(old)
+                        vlcView = VLCVideoLayout(screen.activity)
+                        parent.addView(vlcView, 0, FrameLayout.LayoutParams(-1, -1))
+                    }
                     vlcView.visibility = View.VISIBLE
                     attempt = scope.launch {
                         vlc.withPlayer {
@@ -149,11 +156,18 @@ class Wp18EngineAdapterTest {
                                 currentStep.set(AdapterStep("VLC", "$journey: attach/reuse surface"))
                                 attachedPlayer?.let { assertSame("Live input changes reuse the native player", it, p) }
                                 assertFalse("Stop detaches vout before joining native threads", p.vlcVout.areViewsAttached())
-                                // Reattaches the same inflated SurfaceViews after stop, without replacing the renderer.
+                                // Healthy same-engine zaps reuse views; an engine return uses a new layout.
                                 attachOutput(p, vlcView)
                                 assertTrue("VLC vout must be attached before requesting play", p.vlcVout.areViewsAttached())
                                 val videoSurface = checkNotNull(findSurface(vlcView))
-                                retainedVideoSurface?.let { assertSame("Input changes retain the SurfaceView", it, videoSurface) }
+                                retainedVideoSurface?.let {
+                                    if (freshOutput) assertNotSame("Engine switches replace the VLC SurfaceView", it, videoSurface)
+                                    else assertSame("Live zaps retain the SurfaceView", it, videoSurface)
+                                }
+                                findSurface(exoView)?.let {
+                                    assertNotSame("Media3 and VLC own distinct SurfaceViews", it, videoSurface)
+                                    assertNotSame("Never hand a Media3 Surface to VLC", it.holder.surface, videoSurface.holder.surface)
+                                }
                                 retainedVideoSurface = videoSurface
                                 attachedPlayer = p
                                 currentStep.set(AdapterStep("VLC", "$journey: play TS"))
@@ -181,11 +195,17 @@ class Wp18EngineAdapterTest {
                         (stats?.displayedPictures ?: 0) > 0 && (stats?.playedAbuffers ?: 0) > 0
                     } finally { media?.release() }
                 }
+                onUi("VLC", "$journey: record displayed frame for output reuse") {
+                    vlc.firstFrame(checkNotNull(native))
+                }
             }
             try {
                 startVlc("initial TS")
                 onUi("VLC", "cancel initial TS") { attempt?.cancel() }
                 await("VLC", "stop and close initial TS") { attempt?.isCompleted == true }
+                startVlc("same-engine TS zap")
+                onUi("VLC", "cancel same-engine TS zap") { attempt?.cancel() }
+                await("VLC", "stop and close same-engine TS zap") { attempt?.isCompleted == true }
                 onUi("Media3", "acquire, attach surface and prepare HLS") {
                     vlcView.visibility = View.GONE
                     exoView.visibility = View.VISIBLE
@@ -228,7 +248,7 @@ class Wp18EngineAdapterTest {
                         media3?.playbackState == Player.STATE_READY
                 }
                 onUi("Media3", "detach surface and release") { exoView.player = null; exo.releaseNow(); media3 = null }
-                startVlc("return TS")
+                startVlc("return TS", freshOutput = true)
             } finally {
                 screen.runOnUiThread {
                     attempt?.cancel()

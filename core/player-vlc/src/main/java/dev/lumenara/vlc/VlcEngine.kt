@@ -30,6 +30,7 @@ class VlcEngine(private val context: Context, private val network: PlaybackNetwo
     )
     private val player get() = lifecycle.player
     val isRetired get() = lifecycle.retired
+    val outputGeneration get() = lifecycle.outputGeneration // Main only.
     @Volatile private var input: VlcInput? = null
     @Volatile private var operation = "idle"
     private val stopping get() = lifecycle.stopping
@@ -98,6 +99,9 @@ class VlcEngine(private val context: Context, private val network: PlaybackNetwo
     }
     /** Bind the exact input's output on Main before requesting play, independently of Compose focus/layout effects. */
     fun attachOutput(p: MediaPlayer, layout: VLCVideoLayout) = lifecycle.bindOutput(p, layout)
+    fun firstFrame(p: MediaPlayer) = lifecycle.firstFrame(p)
+    fun invalidateOutput() = lifecycle.invalidateOutput()
+    fun suspendOutput(layout: VLCVideoLayout) = lifecycle.suspendOutput(layout)
 
     private fun attachNativeOutput(p: MediaPlayer, layout: VLCVideoLayout) {
         checkThread()
@@ -105,14 +109,16 @@ class VlcEngine(private val context: Context, private val network: PlaybackNetwo
         detachNativeOutput(p)
         val callback = object : IVLCVout.Callback {
             override fun onSurfacesCreated(vout: IVLCVout) {
-                Log.d("LumenaraVlc", "surface-ready ${diagnosticState()}")
-                lifecycle.surfacesCreated(p)
+                Log.d("LumenaraVlc", "surface-ready layoutId=${System.identityHashCode(layout)} ${diagnosticState()}")
+                lifecycle.surfacesCreated(p, layout)
             }
-            override fun onSurfacesDestroyed(vout: IVLCVout) { lifecycle.surfacesDestroyed(p) }
+            override fun onSurfacesDestroyed(vout: IVLCVout) { lifecycle.surfacesDestroyed(p, layout) }
         }
         outputCallback = p to callback
         p.vlcVout.addCallback(callback)
         trace("surface-attach") { p.attachViews(layout, null, true, false) }
+        Log.d("LumenaraVlc", "output-bound generation=$outputGeneration " +
+            "layoutId=${System.identityHashCode(layout)} playerId=${System.identityHashCode(p)}")
     }
 
     private fun detachNativeOutput(p: MediaPlayer) {
@@ -142,8 +148,8 @@ class VlcEngine(private val context: Context, private val network: PlaybackNetwo
         val ownedInput = input
         withContext(Dispatchers.Main.immediate) {
             setEventListener(null)
-            // Cancels AWindow/VideoHelper layout work and SurfaceHolder callbacks. Keep the
-            // VLCVideoLayout and its inflated SurfaceViews; the next input reattaches them.
+            // Cancels AWindow/VideoHelper work before native stop takes the input lock.
+            // Only an intact output that displayed a frame may be reused after the join.
             trace("surface-detach") { lifecycle.beginStop() }
         }
         withContext(Dispatchers.IO) {

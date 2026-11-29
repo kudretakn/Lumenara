@@ -420,6 +420,7 @@ internal fun VlcScreen(
                     it.isFocusable = false
                     it.isFocusableInTouchMode = false
                 },
+                onRelease = { controller.suspendOutput(it) },
                 modifier = Modifier.fillMaxSize().focusProperties { canFocus = false },
             )
         }

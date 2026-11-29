@@ -14,7 +14,13 @@ internal class VlcPlayerState<P : Any, O : Any>(
         private set
     var stopping = false
         private set
+    var outputGeneration = 0
+        private set
     private var output: O? = null
+    private var detachedOutput: O? = null
+    private var discardedOutput: O? = null
+    private var displayedFrame = false
+    private var outputLost = false
     private var ready = false
     private var wantsPlay = false
     private var attaching = false
@@ -27,8 +33,11 @@ internal class VlcPlayerState<P : Any, O : Any>(
     fun bindOutput(p: P, target: O) {
         checkMain()
         check(p === player && !stopping && !retired)
+        check(target !== discardedOutput) { "VLC output was discarded; bind a fresh layout" }
         if (output !== target) {
             ready = false
+            displayedFrame = false
+            outputLost = false
             if (areViewsAttached(p)) detachViews(p)
         }
         output = target
@@ -47,7 +56,7 @@ internal class VlcPlayerState<P : Any, O : Any>(
 
     fun play() {
         checkMain()
-        if (stopping || retired) return
+        if (stopping || retired || outputLost) return
         val p = player ?: return
         wantsPlay = true
         ensureOutput(p)
@@ -58,16 +67,33 @@ internal class VlcPlayerState<P : Any, O : Any>(
 
     fun pause() { checkMain(); wantsPlay = false }
 
-    fun surfacesCreated(p: P) {
+    fun surfacesCreated(p: P, target: O) {
         checkMain()
-        if (p !== player || stopping || output == null) return
+        if (p !== player || stopping || output !== target || outputLost) return
         ready = true
         if (wantsPlay && !attaching) nativePlay(p)
     }
 
-    fun surfacesDestroyed(p: P) {
+    fun surfacesDestroyed(p: P, target: O) {
         checkMain()
-        if (p === player) ready = false
+        if (p === player && output === target) ready = false
+    }
+
+    fun firstFrame(p: P) {
+        checkMain()
+        if (p === player && !stopping && !outputLost && output != null) displayedFrame = true
+    }
+
+    fun invalidateOutput() { checkMain(); outputLost = true }
+
+    /** View disposal can precede coroutine cleanup. Quiesce AWindow without awaiting native stop. */
+    fun suspendOutput(target: O) {
+        checkMain()
+        if (output !== target || stopping) return
+        outputLost = true
+        wantsPlay = false
+        ready = false
+        player?.let(detachViews)
     }
 
     fun beginStop() {
@@ -75,12 +101,23 @@ internal class VlcPlayerState<P : Any, O : Any>(
         stopping = true
         wantsPlay = false
         ready = false
+        detachedOutput = output
         output = null
         player?.let(detachViews)
     }
 
     fun finishStop(reusable: Boolean) {
         checkMain()
+        // detachViews clears Java references/callbacks, not the native producer. A failed
+        // startup or disposed holder must not be reattached to another vout, even when
+        // stop eventually returns. A rendered, intact output is reusable after the join.
+        if (!reusable || detachedOutput != null && (!displayedFrame || outputLost)) {
+            discardedOutput = detachedOutput
+            outputGeneration++
+        }
+        detachedOutput = null
+        displayedFrame = false
+        outputLost = false
         if (!reusable) {
             retired = true
             player = null
