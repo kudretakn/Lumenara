@@ -466,7 +466,7 @@ internal fun Home(
                 }
             }
             if (shelvesComposed && recent.isNotEmpty()) item(key = "recent-live") {
-                HubChannelShelf(model, recent, play, { focused = "recent" },
+                HubChannelShelf(model, LiveChannelGroup(recent, Q7LiveScope.list(source, shelf = "hub_recent")), play, { focused = "recent" },
                     localDrawn && "recent-live" in visibleShelves, firstDrawn && artworkReady,
                     "recent-live" in visibleShelves)
             }
@@ -715,7 +715,7 @@ private fun PosterGridContent(model: LibraryModel, section: String, source: Stri
                         }
                         val showDetails: (Item) -> Unit = { saveViewport(it); open(it) }
                         if (paged.isLiveSlot(index)) ChannelCard(model, entry, now,
-                            { entry?.let { saveViewport(it); play(it, paged.loaded().filter { it.kind == "LIVE" }) } }, { lastPoster.value = it.id },
+                            { entry?.let { saveViewport(it); play(it, LiveChannelGroup(paged.loaded().filter { it.kind == "LIVE" }, Q7LiveScope.list(source, category, shelf = shelf))) } }, { lastPoster.value = it.id },
                             modifier = cardModifier.testTag("poster-slot-$index"), operations = { entry?.let(showDetails) })
                         else GridPoster(model, entry, showDetails, { lastPoster.value = it.id },
                             modifier = cardModifier.testTag("poster-slot-$index"),

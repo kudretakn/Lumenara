@@ -110,12 +110,20 @@ internal class LiveNumberControl {
 @Composable
 internal fun rememberLiveNumberControl(model: LibraryModel, source: String,
     currentId: String? = null, select: (Item, List<Item>) -> Unit): LiveNumberControl {
+    return rememberLiveNumberControl(model, source, currentId, null, select)
+}
+
+/** Only playback callers supply a group. Browsing/last-channel launches use the target category. */
+@Composable
+internal fun rememberLiveNumberControl(model: LibraryModel, source: String, currentId: String?,
+    group: List<Item>?, select: (Item, List<Item>) -> Unit): LiveNumberControl {
     val state = remember(source) { LiveNumberControl() }
     val scope = rememberCoroutineScope { Dispatchers.Main.immediate }
     var selection by remember { mutableStateOf<Job?>(null) }
     DisposableEffect(state) { onDispose { selection?.cancel() } }
     val currentSelect by rememberUpdatedState(select)
     val currentIdState by rememberUpdatedState(currentId)
+    val currentGroup by rememberUpdatedState(group)
     SideEffect {
         state.selectPrevious = {
             selection?.cancel()
@@ -132,7 +140,15 @@ internal fun rememberLiveNumberControl(model: LibraryModel, source: String,
                 Perf.mark("channel")
                 val target = model.repo.liveChannel(number, source)
                 if (target == null) state.markMissing()
-                else currentSelect(target, LiveChannelGroup(listOf(target), target.source))
+                else {
+                    val playing = currentIdState?.let { id -> currentGroup?.firstOrNull { it.id == id }
+                        ?: model.repo.library.item(id) }
+                    val current = playing?.let { q7PlaybackScope(it, currentGroup) }
+                    val resolved = q7ResolveNumberScope(target, current) { filter, id ->
+                        q7ScopeContains(model, filter, id)
+                    }
+                    currentSelect(target, LiveChannelGroup(listOf(target), resolved))
+                }
             }
         }
     }
