@@ -24,6 +24,7 @@ fun createPlayer(
     httpAllowed: () -> Boolean = { allowHttp },
     permittedSubtitle: () -> android.net.Uri? = { subtitleUri },
     multi: Boolean = false,
+    asynchronousSurfaceDetach: Boolean = false,
 ): ExoPlayer {
     val memory = context.getSystemService(Context.ACTIVITY_SERVICE) as android.app.ActivityManager
     val largeHeap = context.applicationInfo.flags and android.content.pm.ApplicationInfo.FLAG_LARGE_HEAP != 0
@@ -60,6 +61,9 @@ fun createPlayer(
         }.toTypedArray()
     }
     return ExoPlayer.Builder(context, renderers)
+        // WP18 acknowledges detach on the playback looper instead of waiting on Main.
+        // Media3 1.10.1 uses TIME_UNSET for non-blocking setVideoOutput delivery.
+        .apply { if (asynchronousSurfaceDetach) setDetachSurfaceTimeoutMs(androidx.media3.common.C.TIME_UNSET) }
         .setLoadControl(control)
         .setMediaSourceFactory(DefaultMediaSourceFactory(requests).apply {
             if (!automaticRetries) setLoadErrorHandlingPolicy(

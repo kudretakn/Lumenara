@@ -37,7 +37,8 @@ class Media3Engine(private val context: Context) : PlaybackEngine {
         allowedSubtitle.set(subtitle?.uri)
         val result = player ?: createPlayer(context, allowHttp, !multi, profile, subtitle?.uri,
             automaticRetries = !live, subtitleShiftOutput = shiftedSubtitles, live = live, multi = multi,
-            httpAllowed = allowedHttp::get, permittedSubtitle = allowedSubtitle::get).also { player = it }
+            httpAllowed = allowedHttp::get, permittedSubtitle = allowedSubtitle::get,
+            asynchronousSurfaceDetach = true).also { player = it }
         configuration = config
         result.setVideoChangeFrameRateStrategy(C.VIDEO_CHANGE_FRAME_RATE_STRATEGY_OFF)
         return result
@@ -66,6 +67,17 @@ class Media3Engine(private val context: Context) : PlaybackEngine {
         player = null
         configuration = null
     }
+    /** stop()/clearVideoSurface() enqueue work; IDLE on Main alone is not a codec barrier.
+     * The untimed message is delivered after both operations on the playback looper. */
+    suspend fun releaseOutput() = withContext(Dispatchers.Main.immediate) {
+        val retiring = player ?: return@withContext
+        retiring.stop()
+        retiring.clearVideoSurface()
+        val stopped = kotlinx.coroutines.CompletableDeferred<Unit>()
+        retiring.createMessage { _, _ -> stopped.complete(Unit) }.send()
+        stopped.await()
+    }
+
     override suspend fun stop() = withContext(Dispatchers.Main.immediate) { stopNow() }
     override suspend fun release() = withContext(Dispatchers.Main.immediate) { releaseNow() }
 }

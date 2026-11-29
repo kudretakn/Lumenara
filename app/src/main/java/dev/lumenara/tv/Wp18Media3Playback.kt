@@ -9,11 +9,9 @@ import androidx.media3.exoplayer.video.VideoFrameMetadataListener
 import dev.lumenara.catalog.trackPreferenceRank
 import dev.lumenara.data.Item
 import dev.lumenara.player.*
-import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.*
 import kotlinx.coroutines.flow.collect
 import kotlinx.coroutines.flow.first
-import kotlinx.coroutines.launch
-import kotlinx.coroutines.withContext
 
 /** Application-thread controller: Compose observes values and binds a PlayerView only. */
 @androidx.annotation.OptIn(androidx.media3.common.util.UnstableApi::class)
@@ -46,18 +44,42 @@ internal class Wp18Media3Playback(
         dispose = null
         activeBinding = null
     }
-    fun close() {
+    private var attempt: Job? = null
+    private var retirement: Deferred<Boolean>? = null
+    private var outputOwner: PlaybackOwnership? = null
+    private val cleanup = CoroutineScope(SupervisorJob() + Dispatchers.Main.immediate)
+    private fun retire(): Deferred<Boolean> {
         requireMainThread()
-        finish()
-        adapter.releaseNow()
-        player = null
+        retirement?.let { return it }
+        // Revoke parent controls now; a late timeout cleanup must not clear a newer player.
         currentReady(null)
+        return cleanup.async(start = CoroutineStart.LAZY) {
+            try {
+                attempt?.cancelAndJoin()
+                finish()
+                adapter.releaseOutput()
+                // Renderer stop and surface detach are now acknowledged, so release has no
+                // codec teardown left to wait for. Player API commands remain on Main.
+                adapter.releaseNow()
+                player = null
+                outputOwner?.output?.released(this@Wp18Media3Playback)
+                true
+            } catch (e: Exception) {
+                android.util.Log.w("LumenaraPlayback", "output retirement failed: ${e.javaClass.simpleName}")
+                false
+            }
+        }.also { retirement = it; it.start() }
     }
+    fun close() { retire() }
     suspend fun run(item: Item, session: PlaybackOwnership, binding: PlaybackOwnership.Binding,
         preview: Boolean, multi: Boolean, retry: LiveRetry, subtitle: MediaItem.SubtitleConfiguration?,
         liveUrls: LiveUrlCache?, decoderFailure: (Long) -> Unit,
         awaitPreviousInput: suspend () -> Unit) = withContext(Dispatchers.Main.immediate) {
         requireMainThread()
+        if (retirement != null) return@withContext
+        attempt = currentCoroutineContext().job
+        session.acquireOutput(this@Wp18Media3Playback, dev.lumenara.player.api.EngineKind.MEDIA3, ::retire)
+        outputOwner = session
         session.configureProgress { model.progress(item, it.position, it.duration) }
         finish()
         activeBinding = binding
@@ -129,6 +151,7 @@ internal class Wp18Media3Playback(
                                 override fun onRenderedFirstFrame() {
                                     if (!ownsInput()) return
                                     watchdog.firstFrame()
+                                    android.util.Log.i("LumenaraOutput", "rendered_frame engine=media3 binding=${binding.generation}")
                                     if (!preview && !multi) {
                                         Perf.since("channel", "channel_first_frame_media3")
                                     }

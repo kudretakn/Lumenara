@@ -10,6 +10,19 @@ import kotlinx.coroutines.flow.asStateFlow
  * Handles are not cached, so an arbitrarily long live session cannot retain the catalog.
  */
 class PlaybackSession {
+    val output = OutputHandoff()
+
+    /** A timed-out output keeps its own input alive; late cleanup cannot release a new input. */
+    suspend fun handoffTo(kind: EngineKind): Boolean {
+        val released = output.handoffTo(kind)
+        if (!released) inputRelease = null
+        return released
+    }
+    suspend fun acquireOutput(identity: Any, kind: EngineKind, retire: () -> kotlinx.coroutines.Deferred<Boolean>) {
+        if (!output.handoffTo(kind, replacing = identity)) inputRelease = null
+        output.register(identity, kind, retire)
+    }
+
     class Item internal constructor(val id: String, internal var initial: Long,
         internal val progress: (Snapshot) -> Unit) {
         internal var snapshot: Snapshot? = null

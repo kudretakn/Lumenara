@@ -47,17 +47,44 @@ internal class Wp18VlcPlayback(private val context: Context, private val model: 
         playbackFocus?.close()
         playbackFocus = null
     }
-    suspend fun release() {
-        adapter.release()
-        withContext(NonCancellable + Dispatchers.Main.immediate) {
-            player = null
-            activeMediaId = null
-        }
+    private var attempt: Job? = null
+    private var retirement: Deferred<Boolean>? = null
+    private var outputOwner: PlaybackOwnership? = null
+    // Independent of Compose cancellation: timing out a waiter never cancels native teardown.
+    private val cleanup = CoroutineScope(SupervisorJob() + Dispatchers.Main.immediate)
+    private fun retire(): Deferred<Boolean> {
+        requireMainThread()
+        retirement?.let { return it }
+        // Keep the adapter/window alive, but stop UI commands reaching a retiring JNI player.
+        player = null
+        nativePlaying = false
+        val generation = adapter.outputGeneration
+        return cleanup.async(start = CoroutineStart.LAZY) {
+            try {
+                attempt?.cancelAndJoin()
+                adapter.release() // stop returned -> detach views -> native release
+                player = null
+                activeMediaId = null
+                val reusable = generation == adapter.outputGeneration
+                if (reusable) outputOwner?.output?.released(this@Wp18VlcPlayback)
+                reusable
+            } catch (e: Exception) {
+                android.util.Log.w("LumenaraVlc", "output retirement failed: ${e.javaClass.simpleName}")
+                false
+            }
+        }.also { retirement = it; it.start() }
+    }
+    suspend fun release() = withContext(NonCancellable + Dispatchers.Main.immediate) {
+        retire().await()
     }
     suspend fun run(item: Item, session: PlaybackOwnership, retry: LiveRetry, layout: VLCVideoLayout, layoutGeneration: Long,
         liveUrls: LiveUrlCache, unsupportedLive: (() -> Unit)?) = withContext(Dispatchers.Main.immediate) {
         // Compose effects can use a test/prefetch dispatcher. Own all session/UI writes on Main.
         requireMainThread()
+        if (retirement != null) return@withContext
+        attempt = currentCoroutineContext().job
+        session.acquireOutput(this@Wp18VlcPlayback, dev.lumenara.player.api.EngineKind.VLC, ::retire)
+        outputOwner = session
         session.configureProgress { model.progress(item, it.position, it.duration) }
         val perfRequest = if (item.kind == "LIVE") Perf.transitions.zapRequest(item.id) else null
         val surface = layout
@@ -244,6 +271,7 @@ internal class Wp18VlcPlayback(private val context: Context, private val model: 
                                         requireMainThread()
                                         if (!ownStop && p === player && session.owns(binding, bindingId)) {
                                             watchdog.firstFrame()
+                                            android.util.Log.i("LumenaraOutput", "rendered_frame engine=vlc binding=${binding.generation}")
                                             Perf.transitions.zapFirstFrame(perfRequest, "vlc")
                                         }
                                     }

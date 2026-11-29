@@ -13,7 +13,8 @@ listener on Main, saves progress and unbinds the session, then performs
 **cancel reads → native stop → clear media → close descriptor** on IO in a
 non-cancellable context. The input-handoff gate is released only after this
 cleanup completes, or after the stop-only timeout described below. There is no
-detach-before-stop or output-readiness gate.
+detach-before-stop or surface-created readiness gate. Cross-engine output ownership is
+now handled separately from this input gate (see below).
 
 Channel changes and retries retain the native player and its attached output.
 The app attaches views on Main when publishing a different player, then requests
@@ -63,7 +64,8 @@ published player and advances the output generation. `VlcScreen` keys its
 attempt queued with an older layout is rejected inside the engine mutex before
 opening an input; it restarts when the new layout is published. Thus the new
 decoder never connects to the potentially still-connected abandoned window.
-Leaving VLC for Media3 likewise uses that engine's separate output view.
+Cross-engine routing also creates a new output generation on timeout; it never
+passes an abandoned window to another adapter.
 
 **Limit:** this bounds waiting for JNI stop, not native teardown itself. Each
 timeout intentionally retains a daemon thread and native/input/output resources
@@ -81,3 +83,54 @@ test infrastructure. The rule captures all Java stacks before failing long
 instrumentation tests, including blocked Main and JNI callers. The runner
 retains streamed stacks in raw instrumentation output without requiring root;
 see [the runner documentation](../scripts/test-results/Wp01README.md).
+
+## Cross-engine output handoff
+
+Mi Box 4 / Android 9 / release v0.7.1 evidence reproduced VLC → Media3 failure
+in 2/2 switches: `AMediaCodec.dequeueInputBuffer failed`, then about 65 ms later
+`native_window_api_connect ... already connected`, `EGL_BAD_ALLOC`, and VLC's
+failure to create an EGL window surface. `LumenaraVlc: playback cleanup` appeared
+4–90 ms after the errors. The reverse switch and VLC Home/return did not show the
+error on that TV; emulator history included intermittent failures both ways.
+These observations are consistent with competing producer lifetimes, not proof
+that Java view detachment has released the native window.
+
+Previously `requestedEngine` immediately changed the Compose branch. VLC's input
+gate covered stop/descriptor cleanup but not `release()`'s later view detach,
+and Media3 had no corresponding output gate. The route now keeps the outgoing
+view composed while `PlaybackSession.output` retires its controller. Retirement
+cancels and joins the playback attempt before tearing down the adapter. VLC keeps
+the normal stop → clear media → close fd order, then detaches views and releases.
+Media3 enqueues stop and clear-video-surface on its application thread, then
+suspends until an untimed `PlayerMessage` acknowledges those operations on the
+playback looper. Only after this acknowledgement does it call final release.
+Media3 1.10.1's nonblocking output delivery (`detachSurfaceTimeoutMs = TIME_UNSET`)
+is used for adapter players so a native surface detach does not synchronously
+wait on Main. See the pinned implementation's
+[output delivery](https://github.com/androidx/media/blob/1.10.1/libraries/exoplayer/src/main/java/androidx/media3/exoplayer/ExoPlayerImplInternal.java)
+and [application-thread routing](https://github.com/androidx/media/blob/1.10.1/libraries/exoplayer/src/main/java/androidx/media3/exoplayer/ExoPlayerImpl.java).
+
+The session suspends for at most the same 10-second bound as the stop watchdog.
+Cleanup has an independent job: cancelling or timing out a waiter cannot cancel
+JNI cleanup. A timeout or native-stop abandonment revokes the old input/output
+ownership token. Routing keys a fresh controller and AndroidView generation,
+creating a new native output rather than attaching to the abandoned one. Late
+cleanup can complete only its old input token and cannot clear the replacement's
+output owner or parent player controls. Each engine transition receives a new
+view key even if rapid requests coalesce back to the original engine before a
+frame is composed. Requests are serialized while a handoff is in flight.
+
+The Kotlin UI constructs a `PlayerView` for Media3 and `VLCVideoLayout` for VLC;
+the supplied TV logs do not identify individual Surface/ANativeWindow pointers.
+The fix enforces exclusive output ownership regardless of those widget wrappers,
+without changing the shared-output design or same-engine renderer/view reuse.
+The 80 ms zap controller is unchanged.
+
+`Wp18OutputHandoffTest` covers ordering in both directions, same-engine reuse,
+cancelled waiters, watchdog abandonment, timeout generations and late input/output
+completion. `Wp04PlaybackDeviceTest.media3VlcMedia3VlcHandoffRendersWithoutNativeWindowConflict`
+exercises the real route with a fixture through Media3 → VLC → Media3 → VLC,
+requiring `onRenderedFirstFrame` (Media3) or `displayedPictures > 0` (VLC) after
+each switch without an intervening zap. It rejects `already connected` in the
+app process's diagnostics, including native EGL/libVLC logs. `LumenaraOutput`
+logs frame and handoff events without media URLs or credentials.

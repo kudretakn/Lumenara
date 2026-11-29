@@ -21,6 +21,10 @@ internal class PlaybackOwnership(
     fun configureProgress(write: (Snapshot) -> Unit) {
         if (progressWriter == null) progressWriter = write
     }
+    val output get() = session.output
+    suspend fun acquireOutput(identity: Any, kind: EngineKind, retire: () -> kotlinx.coroutines.Deferred<Boolean>) =
+        session.acquireOutput(identity, kind, retire)
+
     private var active: Binding? = null
     private var inputId: String? = null
     var wantsPlay: Boolean
