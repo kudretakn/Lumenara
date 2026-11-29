@@ -323,6 +323,7 @@ internal fun Playback(
             // controller retired while the route still displays that controller.
             routeSession.requestedEngine.collect { target ->
                 if (target != routedEngine) {
+                    android.util.Log.i("LumenaraOutput", "handoff begin from=$routedEngine to=$target")
                     val released = routeSession.handoffTo(target)
                     android.util.Log.i("LumenaraOutput",
                         "handoff from=$routedEngine to=$target released=$released generation=${routeSession.output.generation}")

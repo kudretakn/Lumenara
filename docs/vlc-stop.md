@@ -134,3 +134,37 @@ requiring `onRenderedFirstFrame` (Media3) or `displayedPictures > 0` (VLC) after
 each switch without an intervening zap. It rejects `already connected` in the
 app process's diagnostics, including native EGL/libVLC logs. `LumenaraOutput`
 logs frame and handoff events without media URLs or credentials.
+
+### API 36 follow-up: incoming VLC geometry
+
+The Q5 CI subtitle failure did not wait for a missing Media3 acknowledgement:
+the original run logged the switch at 08:55:54.073 and successful handoff at
+08:55:54.109; the retry took 41 ms. Both reached VLC `Opening`, then the
+15-second preparation watchdog, without `Playing` or an EGL conflict in those
+attempts. The separate four-stage regression never logged its switch callback:
+its touch click did not activate the TV control. It now focuses the row and
+presses D-pad Center, and retains the same frame/conflict requirements.
+
+Factory publication of `VLCVideoLayout` does not establish window attachment or
+nonzero layout bounds. Also, pinned libVLC 3.7.7's `VideoHelper.attachViews()`
+installs a layout-change listener without initially calling
+`updateVideoSurfaces()`. Attaching after the final bounds were set can miss the
+initial window-size publication. The logs did not record surface readiness or
+geometry, so this incoming-output race is a code finding, not a proven native
+stack diagnosis of the CI stall.
+
+VLC now waits for an attached, laid-out output with positive dimensions before
+opening an input. This wait suspends, is cancellable, and has a 10-second bound
+inside the unchanged preparation watchdog. It posts continuation beyond view
+callbacks to avoid layout reentrancy. Attachment explicitly sets window size
+before native AWindow registration, then updates VideoHelper's surfaces. Normal
+same-engine reuse and VLC stop → media-clear → fd-close → detach remain intact;
+the cross-engine barrier and its timeout isolation are unchanged.
+
+`LumenaraOutput` now logs handoff start and Media3 retirement phases (join,
+stop/clear acknowledgement, release, completion). `LumenaraVlc` logs layout wait,
+attachment dimensions and generation, and surfaces-created/destroyed callbacks.
+These distinguish a pending retirement from an incoming view/surface failure on
+the next device run. `LayoutReentrancyTest` covers initial detached-view waiting,
+callback-safe resumption and an already-sized output with no future layout
+change. API 36 instrumentation and the Mi Box regression still need rerunning.

@@ -55,14 +55,18 @@ internal class Wp18Media3Playback(
         currentReady(null)
         return cleanup.async(start = CoroutineStart.LAZY) {
             try {
+                android.util.Log.i("LumenaraOutput", "retire engine=media3 stage=join")
                 attempt?.cancelAndJoin()
                 finish()
+                android.util.Log.i("LumenaraOutput", "retire engine=media3 stage=stop-clear-ack")
                 adapter.releaseOutput()
+                android.util.Log.i("LumenaraOutput", "retire engine=media3 stage=release")
                 // Renderer stop and surface detach are now acknowledged, so release has no
                 // codec teardown left to wait for. Player API commands remain on Main.
                 adapter.releaseNow()
                 player = null
                 outputOwner?.output?.released(this@Wp18Media3Playback)
+                android.util.Log.i("LumenaraOutput", "retire engine=media3 stage=complete")
                 true
             } catch (e: Exception) {
                 android.util.Log.w("LumenaraPlayback", "output retirement failed: ${e.javaClass.simpleName}")

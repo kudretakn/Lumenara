@@ -14,6 +14,8 @@ import androidx.compose.runtime.*
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.test.*
 import androidx.compose.ui.test.junit4.createAndroidComposeRule
+import androidx.compose.ui.semantics.SemanticsActions
+import androidx.compose.ui.input.key.Key
 import androidx.lifecycle.*
 import androidx.lifecycle.compose.LocalLifecycleOwner
 import androidx.media3.common.Player
@@ -59,7 +61,7 @@ class Wp04PlaybackDeviceTest {
         }
         fun awaitFrame(engine: String, before: Int) {
             phase.set("handoff: await $engine rendered frame")
-            screen.waitUntil(30_000) { frames(engine) > before }
+            screen.wp21Await("$engine rendered frame; phase=${phase.get()}") { frames(engine) > before }
         }
         try {
             runBlocking { prefs.set("engine", "Media3"); prefs.set("fallback", "Kapalı") }
@@ -73,9 +75,15 @@ class Wp04PlaybackDeviceTest {
             for ((label, engine) in listOf("Media3/VLC" to "vlc", "VLC/Media3" to "media3", "Media3/VLC" to "vlc")) {
                 val before = frames(engine)
                 phase.set("handoff: $label")
+                screen.wp21AwaitNode(hasContentDescription("Tam ekran oynatıcı") and isFocused())
+                screen.wp21AwaitWindowFrames()
                 instrumentation.sendKeyDownUpSync(KeyEvent.KEYCODE_MENU)
                 screen.onNodeWithTag("player-options").performScrollToNode(hasText("Motor: $label"))
-                screen.onNodeWithText("Motor: $label").performClick()
+                val target = hasText("Motor: $label")
+                screen.wp21AwaitWindowFrames()
+                screen.onNode(target).assertIsDisplayed().performSemanticsAction(SemanticsActions.RequestFocus)
+                screen.wp21AwaitNode(target and isFocused())
+                screen.onNode(target and isFocused()).performKeyInput { pressKey(Key.DirectionCenter) }
                 // No channel zap/retry between the switch and its frame assertion.
                 awaitFrame(engine, before)
             }

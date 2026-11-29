@@ -11,6 +11,45 @@ import androidx.compose.ui.platform.LocalView
 import androidx.compose.ui.unit.IntSize
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
+import kotlinx.coroutines.suspendCancellableCoroutine
+import kotlin.coroutines.resume
+
+/** Factory publication precedes window attachment/layout for an AndroidView. */
+internal suspend fun android.view.View.awaitAttachedLayout() = withContext(Dispatchers.Main.immediate) {
+    suspendCancellableCoroutine<Unit> { continuation ->
+        lateinit var attached: android.view.View.OnAttachStateChangeListener
+        lateinit var laidOut: android.view.View.OnLayoutChangeListener
+        lateinit var checkLayout: Runnable
+        fun remove() {
+            removeCallbacks(checkLayout)
+            removeOnAttachStateChangeListener(attached)
+            removeOnLayoutChangeListener(laidOut)
+        }
+        checkLayout = Runnable {
+            if (isAttachedToWindow && isLaidOut && width > 0 && height > 0 && continuation.isActive) {
+                remove()
+                continuation.resume(Unit)
+            }
+        }
+        fun ready() {
+            // Resume beyond layout/attachment callbacks, including unconfined test effects.
+            removeCallbacks(checkLayout)
+            post(checkLayout)
+        }
+        attached = object : android.view.View.OnAttachStateChangeListener {
+            override fun onViewAttachedToWindow(view: android.view.View) = ready()
+            override fun onViewDetachedFromWindow(view: android.view.View) = Unit
+        }
+        laidOut = android.view.View.OnLayoutChangeListener { _, _, _, _, _, _, _, _, _ -> ready() }
+        addOnAttachStateChangeListener(attached)
+        addOnLayoutChangeListener(laidOut)
+        continuation.invokeOnCancellation {
+            if (android.os.Looper.myLooper() == android.os.Looper.getMainLooper()) remove()
+            else android.os.Handler(android.os.Looper.getMainLooper()).post { remove() }
+        }
+        ready()
+    }
+}
 
 /**
  * Lazy layout publishes snapshot state while measuring. An unconfined effect can resume

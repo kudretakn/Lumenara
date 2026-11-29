@@ -131,6 +131,13 @@ internal class Wp18VlcPlayback(private val context: Context, private val model: 
                     },
                     onPrepared = { if (!reconnectRequested) { retry.playing(); message = "" } },
                 ) { watchdog ->
+                    android.util.Log.d("LumenaraVlc", "output awaiting layout generation=$layoutGeneration attached=${surface.isAttachedToWindow} width=${surface.width} height=${surface.height}")
+                    if (withTimeoutOrNull(dev.lumenara.player.api.OUTPUT_HANDOFF_TIMEOUT_MS) {
+                            surface.awaitAttachedLayout()
+                        } == null) {
+                        android.util.Log.w("LumenaraVlc", "output layout timeout generation=$layoutGeneration")
+                        throw Wp09PlaybackTimeoutException(Wp09PlaybackPhase.PREPARING)
+                    }
                     val source = model.repo.library.source(item.source) ?: error("Kaynak kaldırıldı")
                     val address = if (item.kind == "LIVE") liveUrls.address(item) else model.repo.address(item)
                     val mark = model.repo.library.mark(item.id)
