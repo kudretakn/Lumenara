@@ -102,6 +102,57 @@ class S2StartupReportTest(unittest.TestCase):
 
 
 class S2SafetyContractTest(unittest.TestCase):
+    def test_generation_uses_merged_task_and_preserves_diagnostics_on_failure(self):
+        gradle = [ROOT / "gradlew", "--no-configuration-cache", "--dependency-verification=strict",
+                  "-Pwp20.generateProfiles=true"]
+        listing = ("Other tasks\nassembleRelease - Assemble\n"
+                   "generateBaselineProfile - Generates profiles\n"
+                   "mergeBaselineProfile - Merges profiles\n")
+        for returncode in (0, 1):
+            with self.subTest(returncode=returncode), tempfile.TemporaryDirectory() as directory:
+                output = Path(directory)
+
+                def command_result(command, **kwargs):
+                    kwargs["stdout"].write(listing if ":app:tasks" in command else "generation output\n")
+                    return RUN.subprocess.CompletedProcess(command, 0 if ":app:tasks" in command else returncode)
+
+                with patch.object(RUN.subprocess, "run", side_effect=command_result) as process, \
+                        patch("builtins.print") as printed:
+                    if returncode:
+                        with self.assertRaises(RuntimeError):
+                            RUN.generate_profiles(gradle, output)
+                    else:
+                        RUN.generate_profiles(gradle, output)
+                commands = [call.args[0] for call in process.call_args_list]
+                self.assertEqual([str(arg) for arg in [*gradle, ":app:tasks", "--all"]], commands[0])
+                self.assertEqual([str(arg) for arg in [*gradle,
+                    "-Pandroid.testInstrumentationRunnerArguments.class=dev.lumenara.baselineprofile.BaselineProfileGenerator",
+                    ":app:generateBaselineProfile"]], commands[1])
+                self.assertEqual(listing, (output / "baseline-profile-tasks.log").read_text())
+                log = (output / "generation.log").read_text()
+                self.assertTrue(log.startswith(":app:tasks --all | grep -i baselineprofile\n"))
+                self.assertIn("generateBaselineProfile - Generates profiles\n", log)
+                self.assertIn("mergeBaselineProfile - Merges profiles\n", log)
+                self.assertNotIn("assembleRelease", log)
+                self.assertTrue(log.endswith("generation output\n"))
+                printed.assert_any_call(log.removesuffix("generation output\n"), flush=True)
+
+    def test_task_listing_failure_stops_generation_and_keeps_output(self):
+        with tempfile.TemporaryDirectory() as directory:
+            output = Path(directory)
+
+            def failed_listing(command, **kwargs):
+                kwargs["stdout"].write("configuration failed\n")
+                return RUN.subprocess.CompletedProcess(command, 1)
+
+            with patch.object(RUN.subprocess, "run", side_effect=failed_listing) as process, \
+                    patch("builtins.print"):
+                with self.assertRaises(RuntimeError):
+                    RUN.generate_profiles(["gradlew", "-Pwp20.generateProfiles=true"], output)
+            self.assertEqual(1, process.call_count)
+            self.assertEqual("configuration failed\n", (output / "baseline-profile-tasks.log").read_text())
+            self.assertFalse((output / "generation.log").exists())
+
     def test_connected_task_cannot_fan_out_to_other_devices(self):
         RUN.only_selected_device("List of devices attached\nemulator-5580\tdevice\n", "emulator-5580")
         for entries in ("", "owner-tv\tdevice", "emulator-5554\tdevice", "emulator-5580\tdevice\nowner-tv\toffline"):
