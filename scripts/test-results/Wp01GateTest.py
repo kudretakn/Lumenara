@@ -227,9 +227,6 @@ class Wp01ReleaseGateTest(unittest.TestCase):
             self.assertIn('Local release signing/key creation is disabled', result.stderr)
 
 
-if __name__ == '__main__':
-    unittest.main()
-
     def test_only_the_opt_in_profile_job_may_be_skipped(self):
         run = dict(status='completed', conclusion='success')
         Wp01ReleaseGate.check_run(run, self.jobs + [dict(name='baseline-profile', status='completed', conclusion='skipped')])
@@ -238,3 +235,7 @@ if __name__ == '__main__':
                     dict(name='qa-smoke (API36)', status='completed', conclusion='skipped')):
             with self.assertRaises(Wp01ReleaseGate.ReleaseError):
                 Wp01ReleaseGate.check_run(run, self.jobs + [job])
+
+if __name__ == '__main__':
+    unittest.main()
+
