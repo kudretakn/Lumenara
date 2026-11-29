@@ -30,8 +30,8 @@ class LumenaraApp : Application(), ImageLoaderFactory, androidx.work.Configurati
     internal fun prepareHubArtwork() {
         if (artworkStarted.compareAndSet(false, true)) startupScope.launch {
             Perf.mark("startup_image_loader")
-            // Called after the populated draw. Visible artwork must not wait for idle
-            // maintenance or its serial lane; initialize disk cache/OkHttp off Main.
+            // Home also calls this after the cheap shell. Only loader setup moves earlier;
+            // visible HTTP/decode still wait for the populated draw. Never use the import lane.
             Perf.s1Measure("startup_image_loader") { imageLoader }
             Perf.since("startup_image_loader", "startup_image_loader_ready")
             artworkReady.value = true
@@ -106,8 +106,13 @@ class LumenaraApp : Application(), ImageLoaderFactory, androidx.work.Configurati
             .eventListenerFactory(S1StartupArtwork)
             .respectCacheHeaders(false)
             .allowRgb565(true)
+            .bitmapFactoryMaxParallelism(S5_ARTWORK_BITMAP_PARALLELISM)
             .crossfade(false)
-            .components { add(ArtworkInterceptor(disk, memory)); add(SvgDecoder.Factory()) }
+            .components {
+                add(ArtworkInterceptor(disk, memory))
+                add(S5ArtworkRetention(disk))
+                add(SvgDecoder.Factory())
+            }
             .build().also { createdImageLoader = it }
     }
 }

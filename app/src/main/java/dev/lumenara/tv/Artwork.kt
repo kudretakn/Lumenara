@@ -45,7 +45,6 @@ import kotlinx.coroutines.flow.collectLatest
 import kotlinx.coroutines.flow.distinctUntilChanged
 
 private const val IMAGE_HTTP = "image.allowHttp"
-private const val WEEK_MS = 7L * 24 * 60 * 60 * 1000
 
 /** Sizes are physical pixels. Only TMDB supports server-side resizing. */
 internal fun artworkRequest(context: Context, address: String, allowHttp: Boolean,
@@ -76,7 +75,10 @@ internal fun Artwork(model: LibraryModel, item: Item?, address: String?,
     val context = LocalContext.current
     // Legacy detail/logo callers resolve their size after layout, without subcomposition.
     // Grids supply both dimensions and permission once at their parent.
-    val permitted = if (allowHttp != null) allowHttp else {
+    val sharedPermissions = LocalS5ArtworkPermissions.current
+    val permitted = if (allowHttp != null) allowHttp else if (sharedPermissions != null) {
+        item?.source?.let(sharedPermissions::get) == true
+    } else {
         val sources by model.sources.collectAsStateWithLifecycle(context = Dispatchers.Main.immediate)
         sources?.firstOrNull { it.id == item?.source }?.allowHttp == true
     }
@@ -101,10 +103,12 @@ internal fun Artwork(model: LibraryModel, item: Item?, address: String?,
             ArtworkFallback(item.title, item.kind, Modifier.matchParentSize())
         }
         Box(Modifier.matchParentSize(), contentAlignment = Alignment.Center) {
-            AsyncImage(request, null, Modifier.fillMaxSize(if (channel) .7f else 1f),
-                contentScale = if (channel) ContentScale.Fit else contentScale,
-                alignment = alignment,
-                onSuccess = { loaded = true; settled?.value = true }, onError = { loaded = false; settled?.value = true })
+            if (request != null) key(request) {
+                AsyncImage(request, null, Modifier.fillMaxSize(if (channel) .7f else 1f),
+                    contentScale = if (channel) ContentScale.Fit else contentScale,
+                    alignment = alignment,
+                    onSuccess = { loaded = true; settled?.value = true }, onError = { loaded = false; settled?.value = true })
+            }
         }
     }
 }
@@ -161,7 +165,7 @@ internal class ArtworkInterceptor(private val disk: coil.disk.DiskCache,
             expired = {
                 kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.IO) {
                     disk.openSnapshot(key)?.use {
-                        nowMillis() - it.data.toFile().lastModified() > WEEK_MS
+                        nowMillis() - it.data.toFile().lastModified() > S5_ARTWORK_WEEK_MS
                     } == true
                 }
             }, reload = {

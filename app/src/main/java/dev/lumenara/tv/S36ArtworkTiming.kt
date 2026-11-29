@@ -9,7 +9,7 @@ internal enum class S36ArtworkSurface(val event: String) {
     NAVIGATION("s36_artwork_navigation_address"),
 }
 
-/** Call after awaitFirstDraw: this measures address resolution, excluding the shelf gate.
+/** Call after the caller's draw/demand gate: this measures address resolution, excluding that gate.
  * A ready address says nothing about HTTP, decode, image success, or presentation.
  */
 internal suspend fun s36ResolveArtwork(
