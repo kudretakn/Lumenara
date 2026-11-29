@@ -1,6 +1,6 @@
 # Durum
 
-Son güncelleme: 28 Kasım 2026 (0.7.1: VLC Home-dönüş çökmesi #70, arama indeksi doldurma hızı #72; WP20 #66 birleşti; WP23 ölçüm gereği ertelendi)
+Son güncelleme: 29 Kasım 2026 (0.7.2 hazırlığı: WP23 şema 17, açılış paketleri S1–S7, kalite paketleri Q2–Q4; plan 23/23 paket main'de)
 
 > **Başlangıç:** `git fetch --all --prune && git switch main && git pull`, sonra bu dosyayı ve `CLAUDE.md`'yi oku.
 > **Çalışma düzeni (18 Kasım 2026, kullanıcı kararı):** sen ekip liderisin. Yalnız **Codex** ajanları kullan (`gpt-6-luna` basit, `gpt-6.1-sol` orta/zor, `gpt-6-astra` çok zor); Claude alt ajanı açma (inceleme ve log analizi de Codex'e). Kendin kod yazma (yalnız birleştirme çakışması ve tek satırlık mekanik düzeltme). Kullanıcıyla Türkçe, kısa konuş; commit ve PR metinleri İngilizce.
