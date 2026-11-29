@@ -2,8 +2,6 @@ package dev.lumenara.tv
 
 import android.os.SystemClock
 import android.util.Log
-import android.os.Handler
-import android.os.Looper
 import android.view.FrameMetrics
 import android.view.Window
 import android.view.Choreographer
@@ -130,27 +128,25 @@ internal object Perf {
         }
         val refreshRate = window.decorView.display?.refreshRate?.takeIf { it > 0f } ?: 60f
         val budgetNs = (1_000_000_000L / refreshRate).toLong()
-        val stats = Wp05FrameStats(budgetNs)
-        var droppedReports = 0L
+        val metricsSession = S7FrameMetricsSession(budgetNs) { Log.i("LumenaraPerf", it) }
         val listener = Window.OnFrameMetricsAvailableListener { _, metrics, dropped ->
-            droppedReports += dropped
-            stats.add(metrics.getMetric(FrameMetrics.TOTAL_DURATION),
-                metrics.getMetric(FrameMetrics.FIRST_DRAW_FRAME) != 0L)
+            // Consume the reused FrameMetrics object inside its callback, on the metrics looper.
+            metricsSession.add(metrics.getMetric(FrameMetrics.TOTAL_DURATION),
+                metrics.getMetric(FrameMetrics.FIRST_DRAW_FRAME) != 0L, dropped)
         }
-        window.addOnFrameMetricsAvailableListener(listener, Handler(Looper.getMainLooper()))
+        window.addOnFrameMetricsAvailableListener(listener, metricsSession.handler)
         choreographer.postFrameCallback(frameClock)
+        var stopped = false
         return {
-            window.decorView.viewTreeObserver.removeOnWindowFocusChangeListener(focusListener)
-            choreographer.removeFrameCallback(frameClock)
-            frameVsyncNanos = 0L
-            window.removeOnFrameMetricsAvailableListener(listener)
-            if (stats.count > 0) Log.i("LumenaraPerf",
-                "ui_frames count=${stats.count} avg_ms=${stats.totalNs / stats.count / 1_000_000.0} " +
-                    "max_ms=${stats.maxNs / 1_000_000.0} over_budget_pct=${100.0 * stats.overBudget / stats.count} " +
-                    "p50_upper_ms=${stats.percentileUpperMs(50)} p95_upper_ms=${stats.percentileUpperMs(95)} " +
-                    "percentile_cap_ms=10000 over_32ms=${stats.over32} over_50ms=${stats.over50} " +
-                    "first_draw_count=${stats.firstDrawCount} first_draw_max_ms=${stats.firstDrawMaxNs / 1_000_000.0} " +
-                    "budget_ms=${budgetNs / 1_000_000.0} dropped_reports=$droppedReports")
+            if (!stopped) {
+                stopped = true
+                window.decorView.viewTreeObserver.removeOnWindowFocusChangeListener(focusListener)
+                choreographer.removeFrameCallback(frameClock)
+                frameVsyncNanos = 0L
+                window.removeOnFrameMetricsAvailableListener(listener)
+                // Detach first; summarize delivered callbacks on their looper without blocking Main.
+                metricsSession.finish()
+            }
         }
     }
 }
