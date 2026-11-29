@@ -1,5 +1,13 @@
 # Lumenara sürüm kaydı
 
+## 0.7.2 · 29 Kasım 2026
+
+- **Daha hızlı ana ekran (ölçüm bekliyor):** ana ekranda odak, raflar yerleşir yerleşmez veriliyor; geçmiş verisi değişince odak isteği baştan başlamıyor. "Kaldığın yerden" rafındaki dizi altyazıları için artık tüm bölümler okunmuyor, yalnız görünen bölüm hesaplanıyor. Görünen afiş ve logolar için adres çözme ve görsel yükleme daha erken ve yalnız görünenler için başlıyor.
+- **Daha az boşa işlemci:** kare ölçümü ana iş parçacığından çıktı; açılıştaki yan işler gözden geçirildi.
+- **Kaynak yenilemede kısa kilit:** büyük katalog yenilemeleri önce ayrı bir kopyada hazırlanıyor, sonra tek adımda yayınlanıyor. Yenileme sürerken izleme kaydı, favori ve Listem yazmaları beklemiyor. Uygulama yenilemenin ortasında kapanırsa eski ya da tam yeni katalog açılıyor, ikisinin karışımı değil. İzleme geçmişi, devam noktaları, favoriler ve Listem aynı kimliklerle yeni yapıya taşınıyor. Veritabanı şeması 16 → 17; geri dönüş desteklenmez.
+- **VLC:** durdurma işlemi takılırsa uygulama artık kilitlenmiyor; o oynatıcı bırakılıp yenisi açılıyor (normal akış değişmedi).
+- Geliştirme: CI'da cihaz test parçaları ve sürüm denetimi daha dayanıklı; aralıklı iki cihaz testi düzeltildi; temel profil üretimi ve açılış karşılaştırması yalnız emülatörde isteğe bağlı çalıştırılabiliyor.
+
 ## 0.7.1 · 28 Kasım 2026
 
 - VLC ile izlerken ana ekrana (Home) çıkıp geri dönünce uygulamanın kapanabildiği hata giderildi: VLC görüntü alanı artık ekran çizimi sırasında oluşturulmuyor ve VLC olayları her zaman ana iş parçacığında işleniyor.

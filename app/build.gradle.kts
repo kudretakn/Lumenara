@@ -14,8 +14,8 @@ android {
         applicationId = "dev.lumenara.tv"
         minSdk = libs.versions.minSdk.get().toInt()
         targetSdk = libs.versions.targetSdk.get().toInt()
-        versionCode = 23
-        versionName = "0.7.1"
+        versionCode = 24
+        versionName = "0.7.2"
         testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
     }
     // WP15: release publication opts in; ordinary debug/QA and WP10's universal
