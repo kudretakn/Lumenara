@@ -13,11 +13,12 @@ import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import dev.lumenara.design.LumenColors
 import dev.lumenara.design.Radii
 import kotlinx.coroutines.flow.Flow
+import kotlinx.coroutines.Dispatchers
 
 /** A replacement query starts unknown, even when the previous query had results. */
 @Composable
 internal fun <T> Flow<T>.collectAsLoadingState(): State<T?> = key(this) {
-    collectAsStateWithLifecycle(initialValue = null)
+    collectAsStateWithLifecycle(initialValue = null, context = Dispatchers.Main.immediate)
 }
 
 @Composable

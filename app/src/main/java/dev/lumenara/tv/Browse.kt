@@ -20,7 +20,6 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.layout.ContentScale
-import androidx.compose.ui.layout.onSizeChanged
 import androidx.compose.ui.layout.onGloballyPositioned
 import androidx.compose.ui.layout.boundsInWindow
 import androidx.compose.ui.platform.LocalDensity
@@ -39,6 +38,7 @@ import dev.lumenara.data.*
 import dev.lumenara.design.*
 import androidx.compose.ui.draw.alpha
 import kotlinx.coroutines.flow.*
+import kotlinx.coroutines.Dispatchers
 
 @Composable
 internal fun Poster(model: LibraryModel, item: Item, modifier: Modifier,
@@ -84,7 +84,12 @@ private fun HubShelf(title: String, tag: String, content: LazyListScope.() -> Un
     val requester = remember { BringIntoViewRequester() }
     var hasFocus by remember { mutableStateOf(false) }
     LaunchedEffect(hasFocus) {
-        if (hasFocus) requester.bringIntoView()
+        if (hasFocus) {
+            kotlinx.coroutines.withContext(Dispatchers.Main.immediate) {
+                withFrameNanos { }
+                requester.bringIntoView()
+            }
+        }
     }
     // LibraryScreen already insets this viewport by the TV safe area. Request the
     // complete, unscaled shelf bounds so every visible tile's caption fits there.
@@ -110,12 +115,12 @@ private fun HubChannelShelf(
     focus: () -> Unit,
 ) {
     var now by remember { mutableLongStateOf(System.currentTimeMillis()) }
-    val drawn by model.firstDrawn.collectAsStateWithLifecycle()
+    val drawn by model.firstDrawn.collectAsStateWithLifecycle(context = Dispatchers.Main.immediate)
     // Home needs only the current programme. The general card store reads and sorts
     // every future slot for each composed channel, which is wasted work on this shelf.
     val programmes by remember(rows, now, drawn) {
         if (drawn) model.repo.liveNow(rows, now) else flowOf(emptyMap())
-    }.collectAsStateWithLifecycle(emptyMap())
+    }.collectAsStateWithLifecycle(emptyMap(), context = Dispatchers.Main.immediate)
     LaunchedEffect(Unit) { wallClockTicks(30_000).collect { now = it } }
     HubShelf("SON KANAL", "channel-shelf-Son kanal") {
         items(rows, key = { it.id }) { item ->
@@ -152,23 +157,23 @@ private fun HubChannelShelf(
 
 @Composable
 private fun HubResumeShelf(model: LibraryModel, rows: List<Item>, open: (Item) -> Unit, focus: () -> Unit) {
-    val detailsReady by model.hubDetailsReady.collectAsStateWithLifecycle()
+    val detailsReady by model.hubDetailsReady.collectAsStateWithLifecycle(context = Dispatchers.Main.immediate)
     HubShelf("KALDIĞIN YERDEN DEVAM ET", "shelf-Kaldığın yerden devam et") {
         items(rows, key = { it.id }) { item ->
             val episodes by remember(item.id, detailsReady) {
                 if (detailsReady && item.kind == "SERIES") model.repo.episodes(item.id) else flowOf(emptyList<Item>())
-            }.collectAsStateWithLifecycle(emptyList())
+            }.collectAsStateWithLifecycle(emptyList(), context = Dispatchers.Main.immediate)
             val marks by remember(item.id, detailsReady) {
                 if (detailsReady && item.kind == "SERIES") model.repo.library.episodeMarks(item.id) else flowOf(emptyList<Mark>())
-            }.collectAsStateWithLifecycle(emptyList())
-            val continuing by produceState<Item?>(null, episodes, marks) {
+            }.collectAsStateWithLifecycle(emptyList(), context = Dispatchers.Main.immediate)
+            val continuing by produceUiState<Item?>(null, episodes, marks) {
                 value = kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.Default) {
                     episodes.continueItem(marks)
                 }
             }
             val observedMark by remember(item.id) {
                 model.repo.library.observeMark(item.id)
-            }.collectAsStateWithLifecycle(null)
+            }.collectAsStateWithLifecycle(null, context = Dispatchers.Main.immediate)
             val mark = if (item.kind == "SERIES") marks.firstOrNull { it.id == continuing?.id } else observedMark
             val backdrop = wp05ResolvedHubImage(item.id, item.backdrop, item.logo) {
                 model.awaitFirstDraw()
@@ -209,9 +214,9 @@ private fun HubResumeShelf(model: LibraryModel, rows: List<Item>, open: (Item) -
 /** Address resolution, loader initialization and Coil loading are all pending artwork. */
 @Composable
 private fun HubArtwork(model: LibraryModel, item: Item, image: Wp05HubImage?, channel: Boolean = false) {
-    val drawn by model.firstDrawn.collectAsStateWithLifecycle()
+    val drawn by model.firstDrawn.collectAsStateWithLifecycle(context = Dispatchers.Main.immediate)
     val artworkReady by (LocalContext.current.applicationContext as LumenaraApp)
-        .hubArtworkReady.collectAsStateWithLifecycle()
+        .hubArtworkReady.collectAsStateWithLifecycle(context = Dispatchers.Main.immediate)
     val showImage = drawn && artworkReady && image?.address != null
     key(item.id) {
         val pendingModifier = if (!showImage) Modifier.wp05HubImageDraw(image, image != null && image.address == null)
@@ -239,7 +244,7 @@ private fun HubNavigationCard(
     artworkItem: Item?, click: () -> Unit,
 ) {
     val artworkReady by (LocalContext.current.applicationContext as LumenaraApp)
-        .hubArtworkReady.collectAsStateWithLifecycle()
+        .hubArtworkReady.collectAsStateWithLifecycle(context = Dispatchers.Main.immediate)
     val backdrop = wp05ResolvedHubImage(artworkItem?.id, artworkItem?.backdrop) {
         model.awaitFirstDraw()
         // Only a real wide image is eligible; never substitute a channel logo or poster.
@@ -299,8 +304,8 @@ internal fun Home(
         }
     }
     LaunchedEffect(model, source) { model.selectHubSource(source) }
-    val recentState by model.hubRecentUi.collectAsStateWithLifecycle()
-    val resumeState by model.hubResumeUi.collectAsStateWithLifecycle()
+    val recentState by model.hubRecentUi.collectAsStateWithLifecycle(context = Dispatchers.Main.immediate)
+    val resumeState by model.hubResumeUi.collectAsStateWithLifecycle(context = Dispatchers.Main.immediate)
     val recentResult = recentState.readyOrNull()?.takeIf { it.source == source }?.rows
     val resumeResult = resumeState.readyOrNull()?.takeIf { it.source == source }?.rows
     val recent = recentResult.orEmpty()
@@ -308,7 +313,7 @@ internal fun Home(
     val rowsReady = recentResult != null && resumeResult != null
     var shellDrawn by remember(source) { mutableStateOf(false) }
     var rowsDrawn by remember(source) { mutableStateOf(false) }
-    val totals by model.hubTotalsUi.collectAsStateWithLifecycle()
+    val totals by model.hubTotalsUi.collectAsStateWithLifecycle(context = Dispatchers.Main.immediate)
     val scopedTotals = totals.readyOrNull()?.takeIf { it.first == source }?.second
     val counts = listOf("LIVE", "MOVIE", "SERIES").map { scopedTotals?.getOrDefault(it, 0) }
     val hubError = recentState is ScreenUiState.Error || resumeState is ScreenUiState.Error || totals is ScreenUiState.Error
@@ -317,8 +322,13 @@ internal fun Home(
     val shelvesComposed = shellDrawn
     val shellReported = remember { booleanArrayOf(false) }
     val hubDraw = remember(source) { Wp05HubDraw() }
+    val publishShellDraw = rememberDeferredUiCallback<Unit>(source) { shellDrawn = true }
+    val publishRowsDraw = rememberDeferredUiCallback<Unit>(model, source) {
+        rowsDrawn = true
+        model.onFirstDraw()
+    }
     var hasHubFocus by remember(source) { mutableStateOf(false) }
-    val update by model.update.collectAsStateWithLifecycle()
+    val update by model.update.collectAsStateWithLifecycle(context = Dispatchers.Main.immediate)
     var focused by rememberSaveable { mutableStateOf(lastCard) }
     val entry = remember { FocusRequester() }
     val list = rememberLazyListState()
@@ -337,7 +347,7 @@ internal fun Home(
         }
         if (restored && lostShelf) {
             focused = target.id
-            list.scrollToItem(0)
+            list.scrollToItemAfterLayout(0)
             withFrameNanos { }
             entry.requestFocus()
         }
@@ -345,10 +355,10 @@ internal fun Home(
             if (returnShelf != null && !shelvesComposed) return@LaunchedEffect
             if (returnShelf != null && !hubError && (recentResult == null || resumeResult == null)) return@LaunchedEffect
             when {
-                returnShelf == "recent" && recent.isNotEmpty() -> list.scrollToItem(3)
-                returnShelf == "resume" && resume.isNotEmpty() -> list.scrollToItem(if (recent.isEmpty()) 3 else 4)
+                returnShelf == "recent" && recent.isNotEmpty() -> list.scrollToItemAfterLayout(3)
+                returnShelf == "resume" && resume.isNotEmpty() -> list.scrollToItemAfterLayout(if (recent.isEmpty()) 3 else 4)
                 else -> {
-                    if (list.firstVisibleItemIndex != 0) list.scrollToItem(0)
+                    if (list.firstVisibleItemIndex != 0) list.scrollToItemAfterLayout(0)
                     withFrameNanos { }
                     entry.requestFocus()
                 }
@@ -367,13 +377,12 @@ internal fun Home(
             }
             // Observe the populated draw itself. Waiting for two Choreographer callbacks
             // overstates drawing by whole delayed frames when Main is busy composing rows.
-            if (!shellDrawn) shellDrawn = true
+            if (!shellDrawn) publishShellDraw(Unit)
             if (rowsReady && shelvesComposed && !rowsDrawn) {
                 // Legacy name remains the shelf gate; it is never full-Hub acceptance.
                 Perf.hubDraw("startup_hub_first_draw")
                 Perf.hubDraw("startup_hub_shelves_draw")
-                rowsDrawn = true
-                model.onFirstDraw()
+                publishRowsDraw(Unit)
             }
             hubDraw.onDraw(rowsReady && shelvesComposed, scopedTotals != null, hasHubFocus, Perf::hubDraw)
         }, state = list,
@@ -490,13 +499,13 @@ internal fun Browse(
     var retry by remember(source, route.id) { mutableIntStateOf(0) }
     val groupsState by remember(model, kind, source, retry) {
         model.repo.categoryCounts(kind, source).wp17ScreenStates("categories")
-    }.collectAsStateWithLifecycle(ScreenUiState.Loading)
+    }.collectAsStateWithLifecycle(ScreenUiState.Loading, context = Dispatchers.Main.immediate)
     val favoriteState by remember(model, source, retry) {
         model.repo.shelfCount(source, "", "favorite").wp17ScreenStates("favorites")
-    }.collectAsStateWithLifecycle(ScreenUiState.Loading)
+    }.collectAsStateWithLifecycle(ScreenUiState.Loading, context = Dispatchers.Main.immediate)
     val listedState by remember(model, source, retry) {
         model.repo.shelfCount(source, "", "list").wp17ScreenStates("watchlist")
-    }.collectAsStateWithLifecycle(ScreenUiState.Loading)
+    }.collectAsStateWithLifecycle(ScreenUiState.Loading, context = Dispatchers.Main.immediate)
     val groups = groupsState.readyOrNull()
     val favoriteCount = favoriteState.readyOrNull()
     val listedCount = listedState.readyOrNull()
@@ -549,7 +558,7 @@ private fun PosterGridContent(model: LibraryModel, section: String, source: Stri
     }
     LaunchedEffect(advanced) {
         if (!advanced && restoreFilterFocus) {
-            filterButton.requestFocus()
+            filterButton.requestFocusAfterLayout()
             restoreFilterFocus = false
         }
     }
@@ -568,7 +577,7 @@ private fun PosterGridContent(model: LibraryModel, section: String, source: Stri
         pageSize = POSTER_PAGE_SIZE, columns = POSTER_GRID_COLUMNS, returnId = restoreId)
     val loading = !paged.firstPageLoaded
     val count = paged.count
-    val sources by model.sources.collectAsStateWithLifecycle()
+    val sources by model.sources.collectAsStateWithLifecycle(context = Dispatchers.Main.immediate)
     val httpSources = remember(sources) { sources.orEmpty().filter { it.allowHttp }.map { it.id }.toSet() }
     val density = LocalDensity.current
     var gridWidth by remember { mutableIntStateOf(0) }
@@ -598,9 +607,9 @@ private fun PosterGridContent(model: LibraryModel, section: String, source: Stri
             snapshotFlow { grid.layoutInfo }.first { it.totalItemsCount > posterTarget }
             if (returnViewport != null) {
                 val (first, offset) = returnViewport.viewport(checkNotNull(paged[posterTarget]).id, posterTarget)
-                grid.scrollToItem(first, offset)
+                grid.scrollToItemAfterLayout(first, offset)
             } else if (grid.layoutInfo.visibleItemsInfo.none { it.index == posterTarget }) {
-                grid.scrollToItem(posterTarget)
+                grid.scrollToItemAfterLayout(posterTarget)
             }
             positioned = true
         }
@@ -614,10 +623,10 @@ private fun PosterGridContent(model: LibraryModel, section: String, source: Stri
     LaunchedEffect(Unit) { wallClockTicks(30_000).collect { now = it } }
     BackHandler(advanced) { closeFilters() }
     LaunchedEffect(paged, count, loading, advanced) {
-        if (!loading && count == 0 && kind in listOf("MOVIE", "SERIES") && !advanced) filterButton.requestFocus()
+        if (!loading && count == 0 && kind in listOf("MOVIE", "SERIES") && !advanced) filterButton.requestFocusAfterLayout()
     }
     val emptyFocus = remember { FocusRequester() }
-    LaunchedEffect(paged, count, loading) { if (!loading && count == 0 && kind.isEmpty()) emptyFocus.requestFocus() }
+    LaunchedEffect(paged, count, loading) { if (!loading && count == 0 && kind.isEmpty()) emptyFocus.requestFocusAfterLayout() }
     val panelFocus = remember { FocusRequester() }
     // Keep the filter layer over the content instead of consuming another Column slot.
     Box(Modifier.fillMaxSize()) {
@@ -644,7 +653,7 @@ private fun PosterGridContent(model: LibraryModel, section: String, source: Stri
                 androidx.compose.foundation.lazy.grid.LazyVerticalGrid(
                     columns = androidx.compose.foundation.lazy.grid.GridCells.Fixed(POSTER_GRID_COLUMNS),
                     state = grid,
-                    modifier = Modifier.weight(1f).onSizeChanged { gridWidth = it.width }.testTag("poster-grid").reportScrollPosition(grid).then(gridFocus.modifier)
+                    modifier = Modifier.weight(1f).onSizeChangedAfterLayout { gridWidth = it.width }.testTag("poster-grid").reportScrollPosition(grid).then(gridFocus.modifier)
                         .semantics { pagingWindow = pagingDescription(paged) }.focusRestorer().focusGroup()
                         .categoryFirstDraw(!loading && (count == 0 || positioned && paged[posterTarget] != null)),
                     // TV safe area plus the title/year below the focusable poster.
@@ -696,7 +705,7 @@ private fun PosterGridContent(model: LibraryModel, section: String, source: Stri
             }
         }
         if (advanced) {
-            LaunchedEffect(advanced) { panelFocus.requestFocus() }
+            LaunchedEffect(advanced) { panelFocus.requestFocusAfterLayout() }
             Box(Modifier.fillMaxSize().focusGroup()) {
                 Box(Modifier.fillMaxSize().background(LumenColors.dim))
                 Box(Modifier.fillMaxSize(), contentAlignment = Alignment.CenterEnd) {

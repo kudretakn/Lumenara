@@ -11,6 +11,7 @@ import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.flow.filterNotNull
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.Dispatchers
 
 /** Find the previous row's cell containing the current column, including wide cards.
  * A short row falls back to its last cell.
@@ -45,8 +46,8 @@ internal class GridFocus(private val grid: LazyGridState, private val scope: Cor
             moving = true
             scope.launch {
                 try {
-                    if (grid.layoutInfo.visibleItemsInfo.none { it.index == target }) grid.scrollToItem(target)
-                    snapshotFlow { requesters[target] }.filterNotNull().first().requestFocus()
+                    if (grid.layoutInfo.visibleItemsInfo.none { it.index == target }) grid.scrollToItemAfterLayout(target)
+                    snapshotFlow { requesters[target] }.filterNotNull().first().requestFocusAfterLayout()
                 } finally { moving = false }
             }
             true
@@ -68,6 +69,6 @@ internal class GridFocus(private val grid: LazyGridState, private val scope: Cor
 internal fun rememberGridFocus(grid: LazyGridState, span: (Int) -> Int = { 1 }, column: (Int) -> Int): GridFocus {
     val currentColumn by rememberUpdatedState(column)
     val currentSpan by rememberUpdatedState(span)
-    val scope = rememberCoroutineScope()
+    val scope = rememberCoroutineScope { Dispatchers.Main.immediate }
     return remember(grid, scope) { GridFocus(grid, scope, { currentColumn(it) }, { currentSpan(it) }) }
 }

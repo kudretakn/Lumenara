@@ -35,7 +35,7 @@ internal fun MultiView(
             active.forEach { (i, engine) -> engine.volume = if (i == focus) 1f else 0f }
         }
     }
-    LaunchedEffect(Unit) { first.requestFocus() }
+    LaunchedEffect(Unit) { first.requestFocusAfterLayout() }
     BackHandler(onBack = back)
     Column(Modifier.fillMaxSize().background(LumenColors.bg)) {
         channels.chunked(2).forEachIndexed { row, pair ->

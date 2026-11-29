@@ -22,6 +22,7 @@ import java.time.*
 import java.time.format.DateTimeFormatter
 import kotlinx.coroutines.flow.collect
 import kotlinx.coroutines.flow.flowOf
+import kotlinx.coroutines.Dispatchers
 
 @Composable
 internal fun Timeline(
@@ -50,7 +51,7 @@ internal fun Timeline(
         if (!positioned) {
             channels.anchor?.let {
                 if (it < channels.count && channels[it] != null) {
-                    list.scrollToItem(it)
+                    list.scrollToItemAfterLayout(it)
                     positioned = true
                 }
             }
@@ -133,7 +134,7 @@ internal fun Timeline(
                 }
                 val mapping by
                     remember(channel?.id) { channel?.let { model.repo.guide.mapping(it.id) } ?: flowOf(null) }
-                        .collectAsStateWithLifecycle(null)
+                        .collectAsStateWithLifecycle(null, context = Dispatchers.Main.immediate)
                 val slots by
                     remember(channel?.id, mapping, from, query) {
                             if (channel == null) flowOf(emptyList<Slot>()) else model.repo.guide.guide(
@@ -146,7 +147,7 @@ internal fun Timeline(
                                 mapping?.feed.orEmpty(),
                             )
                         }
-                        .collectAsStateWithLifecycle(emptyList())
+                        .collectAsStateWithLifecycle(emptyList(), context = Dispatchers.Main.immediate)
                 if (channel == null || query.isBlank() || slots.isNotEmpty())
                     Row {
                         Surface(

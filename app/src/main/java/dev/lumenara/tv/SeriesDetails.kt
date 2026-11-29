@@ -21,14 +21,16 @@ import androidx.tv.material3.*
 import dev.lumenara.catalog.watched
 import dev.lumenara.data.*
 import dev.lumenara.design.*
+import kotlinx.coroutines.withContext
+import kotlinx.coroutines.Dispatchers
 
 @Composable
 internal fun SeriesDetails(model: LibraryModel, series: Item, play: (Item, List<Item>) -> Unit, back: () -> Unit) {
     val raw by remember(series.id) { model.repo.episodes(series.id) }.collectAsLoadingState()
     val marks by remember(series.id) { model.repo.library.episodeMarks(series.id) }
-        .collectAsStateWithLifecycle(emptyList())
+        .collectAsStateWithLifecycle(emptyList(), context = Dispatchers.Main.immediate)
     val mark by remember(series.id) { model.repo.library.observeMark(series.id) }
-        .collectAsStateWithLifecycle(null)
+        .collectAsStateWithLifecycle(null, context = Dispatchers.Main.immediate)
     val catalog = rememberWp22SeriesCatalog(raw.orEmpty())
     val progress = rememberWp22SeriesProgress(catalog, marks)
     val episodes = catalog?.items.orEmpty()
@@ -41,10 +43,12 @@ internal fun SeriesDetails(model: LibraryModel, series: Item, play: (Item, List<
     var loaded by rememberSaveable(series.id) { mutableStateOf(false) }
     var menu by remember { mutableStateOf<Item?>(null) }
     var restoreEpisode by remember { mutableStateOf("") }
-    val notice by model.notice.collectAsStateWithLifecycle()
-    val busy by model.busy.collectAsStateWithLifecycle()
+    val notice by model.notice.collectAsStateWithLifecycle(context = Dispatchers.Main.immediate)
+    val busy by model.busy.collectAsStateWithLifecycle(context = Dispatchers.Main.immediate)
     LaunchedEffect(series.id) {
-        if (!loaded) model.job("Bölüm listesi güncellendi.") { model.repo.expand(series); loaded = true }
+        withContext(Dispatchers.Main.immediate) {
+            if (!loaded) model.job("Bölüm listesi güncellendi.") { model.repo.expand(series); loaded = true }
+        }
     }
     val loading = raw == null || catalog == null || (episodes.isEmpty() && busy)
     val info = cinemaInfo(model, series)
@@ -138,7 +142,7 @@ internal fun SeriesDetails(model: LibraryModel, series: Item, play: (Item, List<
         }
         menu?.let { ep ->
             val focus = remember { FocusRequester() }
-            LaunchedEffect(ep.id) { focus.requestFocus() }
+            LaunchedEffect(ep.id) { focus.requestFocusAfterLayout() }
             Panel(Modifier.align(Alignment.Center).width(400.dp).testTag("episode-actions")) {
                 Column(Modifier.padding(Spacing.titleGap), verticalArrangement = Arrangement.spacedBy(Spacing.unit)) {
                     Text(catalog?.titles?.get(ep.id).orEmpty(), style = LumenType.cardTitle, maxLines = 2)
@@ -192,7 +196,7 @@ private fun EpisodeShelf(model: LibraryModel, episodes: List<Item>, catalog: Wp1
     LaunchedEffect(episodes, enter, restore) {
         if (episodes.isNotEmpty() && (enter && !entered || restore.isNotEmpty())) {
             val index = episodes.indexOfFirst { it.id == restore.ifBlank { lastFocus } }.coerceAtLeast(0)
-            list.scrollToItem(index)
+            list.scrollToItemAfterLayout(index)
             target = episodes[index].id
         }
         entered = enter && episodes.isNotEmpty()

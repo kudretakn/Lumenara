@@ -11,7 +11,6 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.layout.ContentScale
-import androidx.compose.ui.layout.onSizeChanged
 import androidx.compose.ui.unit.IntSize
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.style.TextAlign
@@ -36,12 +35,14 @@ import dev.lumenara.data.retainArtworkResult
 import coil.decode.DataSource
 import coil.request.SuccessResult
 import coil.request.CachePolicy
+import java.io.IOException
+import kotlin.math.roundToInt
+import kotlinx.coroutines.withContext
+import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.flow.collectLatest
 import kotlinx.coroutines.flow.distinctUntilChanged
-import java.io.IOException
-import kotlin.math.roundToInt
 
 private const val IMAGE_HTTP = "image.allowHttp"
 private const val WEEK_MS = 7L * 24 * 60 * 60 * 1000
@@ -76,7 +77,7 @@ internal fun Artwork(model: LibraryModel, item: Item?, address: String?,
     // Legacy detail/logo callers resolve their size after layout, without subcomposition.
     // Grids supply both dimensions and permission once at their parent.
     val permitted = if (allowHttp != null) allowHttp else {
-        val sources by model.sources.collectAsStateWithLifecycle()
+        val sources by model.sources.collectAsStateWithLifecycle(context = Dispatchers.Main.immediate)
         sources?.firstOrNull { it.id == item?.source }?.allowHttp == true
     }
     var measured by remember { mutableStateOf(IntSize.Zero) }
@@ -92,7 +93,7 @@ internal fun Artwork(model: LibraryModel, item: Item?, address: String?,
     val hubDrawModifier = if (settled != null) Modifier.wp05HubImageDraw(item?.id to request, settled.value)
         else Modifier
     val channel = item?.kind == "LIVE"
-    Box((if (width > 0 && height > 0) modifier else modifier.onSizeChanged { measured = it })
+    Box((if (width > 0 && height > 0) modifier else modifier.onSizeChangedAfterLayout { measured = it })
         .then(if (channel) Modifier.background(LumenColors.surface3) else Modifier)
         .then(hubDrawModifier)) {
         // Never invent a backdrop or substitute a show's poster for a person's portrait.
@@ -185,40 +186,42 @@ internal class ArtworkInterceptor(private val disk: coil.disk.DiskCache,
 internal fun PrefetchArtwork(model: LibraryModel, grid: LazyGridState, rows: List<Item>, columns: Int = 6,
     channelSpan: Int = 1, paged: WindowPages? = null, resolvedLogo: ((Item) -> String?)? = null) {
     val context = LocalContext.current
-    val sources by model.sources.collectAsStateWithLifecycle()
+    val sources by model.sources.collectAsStateWithLifecycle(context = Dispatchers.Main.immediate)
     val currentLogo by rememberUpdatedState(resolvedLogo)
     LaunchedEffect(grid, rows, sources, columns, channelSpan, paged) {
-        model.backgroundReady.first { it }
-        Perf.duration("startup_artwork_prefetch_deferred", 0)
-        snapshotFlow {
-            val visible = grid.layoutInfo.visibleItemsInfo
-            val lastRow = visible.filter { it.row >= 0 }.maxOfOrNull { it.row }
-            val last = visible.filter { it.row == lastRow }.maxOfOrNull { it.index }
-            val size = visible.lastOrNull { it.index == last }?.size
-            val count = paged?.count ?: rows.size
-            val next = if (last == null) emptyList() else
-                (last + 1 until minOf(count, last + 1 + columns)).map { index ->
-                    val item = if (paged != null) paged[index] else rows.getOrNull(index)
-                    item to item?.takeIf { it.kind == "LIVE" }?.let { currentLogo?.invoke(it) }
-                }
-            size to next
-        }.distinctUntilChanged().collectLatest { (size, next) ->
-            if (size == null) return@collectLatest
-            delay(100)
-            var slots = 0
-            for ((candidate, logo) in next) {
-                val item = candidate ?: break
-                val span = if (item.kind == "LIVE") channelSpan else 1
-                if (slots + span > columns) break
-                slots += span
-                val allow = sources?.firstOrNull { it.id == item.source }?.allowHttp == true
-                val px = context.resources.displayMetrics.density
-                val width = if (item.kind == "LIVE") (28 * px).roundToInt() else size.width
-                val height = if (item.kind == "LIVE") width else (width * 1.5f).toInt()
-                val useLogo = item.kind == "LIVE" && currentLogo != null
-                backgroundWork.speculative {
-                    val address = (if (useLogo) logo else model.repo.poster(item)) ?: return@speculative
-                    context.imageLoader.execute(artworkRequest(context, address, allow, width, height))
+        withContext(Dispatchers.Main.immediate) {
+            model.backgroundReady.first { it }
+            Perf.duration("startup_artwork_prefetch_deferred", 0)
+            snapshotFlow {
+                val visible = grid.layoutInfo.visibleItemsInfo
+                val lastRow = visible.filter { it.row >= 0 }.maxOfOrNull { it.row }
+                val last = visible.filter { it.row == lastRow }.maxOfOrNull { it.index }
+                val size = visible.lastOrNull { it.index == last }?.size
+                val count = paged?.count ?: rows.size
+                val next = if (last == null) emptyList() else
+                    (last + 1 until minOf(count, last + 1 + columns)).map { index ->
+                        val item = if (paged != null) paged[index] else rows.getOrNull(index)
+                        item to item?.takeIf { it.kind == "LIVE" }?.let { currentLogo?.invoke(it) }
+                    }
+                size to next
+            }.distinctUntilChanged().collectLatest { (size, next) ->
+                if (size == null) return@collectLatest
+                delay(100)
+                var slots = 0
+                for ((candidate, logo) in next) {
+                    val item = candidate ?: break
+                    val span = if (item.kind == "LIVE") channelSpan else 1
+                    if (slots + span > columns) break
+                    slots += span
+                    val allow = sources?.firstOrNull { it.id == item.source }?.allowHttp == true
+                    val px = context.resources.displayMetrics.density
+                    val width = if (item.kind == "LIVE") (28 * px).roundToInt() else size.width
+                    val height = if (item.kind == "LIVE") width else (width * 1.5f).toInt()
+                    val useLogo = item.kind == "LIVE" && currentLogo != null
+                    backgroundWork.speculative {
+                        val address = (if (useLogo) logo else model.repo.poster(item)) ?: return@speculative
+                        context.imageLoader.execute(artworkRequest(context, address, allow, width, height))
+                    }
                 }
             }
         }
