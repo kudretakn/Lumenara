@@ -19,7 +19,6 @@ import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.*
-import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.tv.material3.Text
 import dev.lumenara.data.Item
 import dev.lumenara.data.Wp14SeriesCatalog
@@ -142,7 +141,7 @@ internal fun BoxScope.FullscreenOverlay(
         enter = slideInHorizontally(tween(Motion.panelEnterMillis)) { -panelSlidePx } +
             fadeIn(tween(Motion.panelEnterMillis)),
         exit = ExitTransition.None) {
-        MiniGuide(model, item, state, select, options)
+        MiniGuide(model, item, group, state, select, options)
     }
     if (!state.guide && state.finished && next != null) {
         Panel(Modifier.align(Alignment.BottomEnd).padding(Spacing.screenHorizontal, Spacing.screenVertical).width(320.dp)) {
@@ -250,20 +249,12 @@ private fun BoxScope.LiveBanner(model: LibraryModel, item: Item, state: Fullscre
 private fun playbackTime(ms: Long): String = "%d:%02d".format(ms / 60_000, ms / 1000 % 60)
 
 @Composable
-private fun MiniGuide(model: LibraryModel, playing: Item, state: FullscreenState,
+private fun MiniGuide(model: LibraryModel, playing: Item, group: List<Item>, state: FullscreenState,
                       select: (Item, List<Item>) -> Unit, options: () -> Unit) {
     val now by rememberWp14VisibleClock()
-    var category by remember { mutableStateOf("") }
-    val categories by remember(playing.source) { model.repo.categories("LIVE", playing.source) }
-        .collectAsStateWithLifecycle(emptyList(), context = Dispatchers.Main.immediate)
-    val choices = (listOf("") + categories).distinct()
-    fun changeCategory(delta: Int) {
-        val index = choices.indexOf(category).coerceAtLeast(0)
-        category = choices[Math.floorMod(index + delta, choices.size)]
-        state.activity = System.currentTimeMillis()
-    }
-    val channels = rememberLivePages(model, playing.source, category, returnId = playing.id)
-    val numbers = liveChannelNumbers(model, playing.source, channels.loaded())
+    val scope = q7PlaybackScope(playing, group)
+    val channels = rememberQ7LiveScopePages(model, scope, playing.id)
+    val numbers = liveChannelNumbers(model, scope.source, channels.loaded())
     val list = rememberLazyListState()
     val currentFocus = remember(channels) { FocusRequester() }
     val target = channels.anchor ?: 0
@@ -283,14 +274,8 @@ private fun MiniGuide(model: LibraryModel, playing: Item, state: FullscreenState
             Row(Modifier.fillMaxWidth().padding(horizontal = Spacing.cardGap, vertical = Spacing.screenVertical),
                 verticalAlignment = Alignment.CenterVertically,
                 horizontalArrangement = Arrangement.spacedBy(Spacing.unit)) {
-                Text(category.ifEmpty { "Tüm kanallar" }, Modifier.weight(1f), style = LumenType.title,
+                Text(scope.title, Modifier.weight(1f).testTag("mini-guide-scope"), style = LumenType.title,
                     color = LumenColors.textPrimary, maxLines = 1, overflow = TextOverflow.Ellipsis)
-                LumenButton({ changeCategory(-1) }, style = LumenButtonStyle.Secondary) {
-                    LumenIcon(LumenIcon.ChevronLeft, contentDescription = "Önceki kategori")
-                }
-                LumenButton({ changeCategory(1) }, style = LumenButtonStyle.Secondary) {
-                    LumenIcon(LumenIcon.ChevronRight, contentDescription = "Sonraki kategori")
-                }
                 LumenButton({ state.guide = false; options() }, style = LumenButtonStyle.Secondary) {
                     LumenIcon(LumenIcon.Settings, contentDescription = "Seçenekler")
                 }
@@ -300,11 +285,11 @@ private fun MiniGuide(model: LibraryModel, playing: Item, state: FullscreenState
                 items(channels.count, key = { it }) { index ->
                     val row = channels[index]
                     val isTarget = index == target
-                    if (isTarget && positioned && focusPending) LaunchedEffect(category, positioned) {
+                    if (isTarget && positioned && focusPending) LaunchedEffect(channels, positioned) {
                         currentFocus.requestFocusAfterLayout(); focusPending = false
                     }
                     LiveChannelRow(model, row, row?.let { numbers[it.id] } ?: (index + 1), now / 30_000 * 30_000,
-                        { row?.let { Perf.mark("channel"); state.guide = false; state.showBanner(); select(it, channels.loaded()) } },
+                        { row?.let { Perf.mark("channel"); state.guide = false; state.showBanner(); select(it, LiveChannelGroup(channels.loaded(), scope)) } },
                         { state.guide = false; options() },
                         { channels.focused(index); state.activity = System.currentTimeMillis() },
                         (if (isTarget) Modifier.focusRequester(currentFocus) else Modifier)

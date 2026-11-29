@@ -367,7 +367,7 @@ internal fun Playback(
         }
         return
     }
-    val numbers = if (live) rememberLiveNumberControl(model, item.source, item.id) { channel, rows ->
+    val numbers = if (live) rememberLiveNumberControl(model, item.source, item.id, group) { channel, rows ->
         selectChannel(channel, rows)
     } else null
     val retry = rememberLiveRetry(item.id, ownership = ownership)

@@ -126,7 +126,10 @@ internal fun LiveScreen(
                     restoreId, { item ->
                         focusedId.value = item.id
                         numberSource = item.source
-                    }, onChannelFocusRestored, open, play, paged, entries.orEmpty().filter { it.id != "timeline" }) {
+                    }, onChannelFocusRestored, open, { item, loaded ->
+                        play(item, LiveChannelGroup(loaded, Q7LiveScope.list(source, provider, searchable(query),
+                            when (category) { "recent", "favorite", "airing" -> category.orEmpty(); else -> "" }, query)))
+                    }, paged, entries.orEmpty().filter { it.id != "timeline" }) {
                         category = it.id
                         categoryTitle = it.name
                         query = ""

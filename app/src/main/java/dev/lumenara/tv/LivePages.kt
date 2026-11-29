@@ -19,20 +19,30 @@ internal class LivePages(val source: String, val category: String, val query: St
     override fun loaded(): List<Item> = LiveChannelGroup(super.loaded(), source, category, query, shelf)
 }
 /** Keep the SQL filter when playback reaches the edge of its small in-memory window. */
-internal class LiveChannelGroup(private val rows: List<Item>, val source: String,
-    val category: String = "", val query: String = "", val shelf: String = "") : AbstractList<Item>() {
+internal class LiveChannelGroup(private val rows: List<Item>, val scope: Q7LiveScope) : AbstractList<Item>() {
+    // Two arguments denote a standalone launch; five denote a list, even with empty filters.
+    constructor(rows: List<Item>, source: String) : this(rows, Q7LiveScope.single(source))
+    constructor(rows: List<Item>, source: String, category: String, query: String, shelf: String) :
+        this(rows, Q7LiveScope.list(source, category, query, shelf))
+    val source get() = scope.source
+    val category get() = scope.category
+    val query get() = scope.query
+    val shelf get() = scope.shelf
     override val size get() = rows.size
     override fun get(index: Int) = rows[index]
 }
 
 internal suspend fun liveNeighbor(model: LibraryModel, item: Item, group: LiveChannelGroup, delta: Int): Pair<Item, List<Item>>? {
     if (delta == 0) return item to group
-    val rows = model.repo.liveNeighbors(group.source, group.category, group.query, group.shelf,
+    val scope = q7PlaybackScope(item, group)
+    if (scope.usesIds) return q7ShelfNeighbor(model, item, scope, delta)
+    if (scope.usesCatalog) return q7CatalogNeighbor(model, item, scope, delta)
+    val rows = model.repo.liveNeighbors(scope.source, scope.category, scope.query, scope.shelf,
         maxOf(LIVE_PAGE_SIZE, kotlin.math.abs(delta)), item.id, delta < 0).first()
     // A burst may cross the list boundary; land on its last channel rather than dropping the zap.
     val target = rows.getOrNull(kotlin.math.abs(delta) - 1) ?: rows.lastOrNull() ?: return null
     val ordered = if (delta < 0) rows.asReversed() else rows
-    return target to LiveChannelGroup(ordered, group.source, group.category, group.query, group.shelf)
+    return target to LiveChannelGroup(ordered, scope)
 }
 
 @Composable
