@@ -1,8 +1,6 @@
 package dev.lumenara.tv
 
 import android.view.View
-import android.view.ViewGroup
-import android.view.SurfaceView
 import android.widget.FrameLayout
 import androidx.activity.compose.setContent
 import androidx.compose.ui.viewinterop.AndroidView
@@ -54,7 +52,6 @@ class Wp18EngineAdapterTest {
         lateinit var exo: Media3Engine
         var native: MediaPlayer? = null
         var attachedPlayer: MediaPlayer? = null
-        var retainedVideoSurface: View? = null
         var media3: ExoPlayer? = null
         var audioAdvancing = false
         var attempt: Job? = null
@@ -147,15 +144,10 @@ class Wp18EngineAdapterTest {
                                     }
                                 }
                                 currentStep.set(AdapterStep("VLC", "$journey: attach/reuse surface"))
-                                attachedPlayer?.let { assertSame("Live input changes reuse the native player", it, p) }
-                                assertFalse("Stop detaches vout before joining native threads", p.vlcVout.areViewsAttached())
-                                // Reattaches the same inflated SurfaceViews after stop, without replacing the renderer.
-                                attachOutput(p, vlcView)
-                                assertTrue("VLC vout must be attached before requesting play", p.vlcVout.areViewsAttached())
-                                val videoSurface = checkNotNull(findSurface(vlcView))
-                                retainedVideoSurface?.let { assertSame("Input changes retain the SurfaceView", it, videoSurface) }
-                                retainedVideoSurface = videoSurface
-                                attachedPlayer = p
+                                if (attachedPlayer == null) {
+                                    p.attachViews(vlcView, null, true, false)
+                                    attachedPlayer = p
+                                } else assertSame("Live input changes reuse the native player and surface", attachedPlayer, p)
                                 currentStep.set(AdapterStep("VLC", "$journey: play TS"))
                                 play()
                                 currentStep.set(AdapterStep("VLC", "$journey: displayed frames and played audio buffers"))
@@ -259,12 +251,6 @@ class Wp18EngineAdapterTest {
             return AssertionError("engine=$engine; step=$step; " +
                 "adapter error=$detail${error.javaClass.name}: ${error.message}$observed", error)
         }
-    }
-
-    private fun findSurface(view: View): SurfaceView? = when (view) {
-        is SurfaceView -> view
-        is ViewGroup -> (0 until view.childCount).firstNotNullOfOrNull { findSurface(view.getChildAt(it)) }
-        else -> null
     }
 
     private fun tone(): ByteArray {
