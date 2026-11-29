@@ -84,10 +84,10 @@ class CatalogQueryTest {
             prepareTestCatalog(db)
             assertEquals(3, dao.categoryCounts("MOVIE", "a").first().sumOf { it.count })
             assertEquals(2, dao.browseTotal("a", "MOVIE", "", "", "").first())
-            assertTrue(checkNotNull(captured.get()).first.contains("THEN (SELECT COALESCE(SUM(count),0) FROM catalog_stats"))
+            assertTrue(checkNotNull(captured.get()).first.contains("THEN (SELECT COALESCE(SUM(count),0) FROM wp23_active_stats"))
             val whole = checkNotNull(captured.get())
             assertEquals(2, dao.browseTotal("a", "MOVIE", "Film", "", "").first())
-            assertTrue(checkNotNull(captured.get()).first.contains("THEN (SELECT COALESCE(SUM(count),0) FROM category_counts"))
+            assertTrue(checkNotNull(captured.get()).first.contains("THEN (SELECT COALESCE(SUM(count),0) FROM wp23_active_categories"))
             assertEquals(2, dao.browseTotal("a", "MOVIE", "", "", "", hidden = listOf("Adult")).first())
             // Arbitrary hidden categories have no matching whole-catalog prepared policy.
             assertEquals(1, dao.browseTotal("a", "MOVIE", "", "", "", hidden = listOf("Film")).first())
@@ -397,7 +397,10 @@ class CatalogQueryTest {
                         buildList { while (cursor.moveToNext()) add(cursor.getString(3)) }.joinToString("\n")
                     }
                     assertTrue(plan, plan.contains("USING INDEX index_items_"))
-                    if (category.isNotEmpty() || hidden.isNotEmpty()) assertTrue(plan, plan.contains("index_items_versionKey"))
+                    if (category.isNotEmpty() || hidden.isNotEmpty()) assertTrue(plan,
+                        Regex("SEARCH (?:TABLE )?\\w+ USING INDEX index_items_versionKey \\(versionKey=\\?\\)")
+                            .containsMatchIn(plan))
+                    assertFalse(plan, Regex("\\bSCAN (?:TABLE )?(?:items|i|v)(?:\\s|$)").containsMatchIn(plan))
                     // A right-part sort of equal-title IDs is fine; a whole-catalog title sort is not.
                     assertFalse(plan, plan.contains("USE TEMP B-TREE FOR ORDER BY"))
                     assertFalse(plan, plan.contains("FOR GROUP BY"))

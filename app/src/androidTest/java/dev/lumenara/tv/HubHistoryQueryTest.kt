@@ -24,7 +24,7 @@ class HubHistoryQueryTest {
             .setQueryCallback({ sql, args ->
                 if (sql.trimStart().startsWith("WITH history AS") ||
                     sql.trimStart().startsWith("WITH watched AS") ||
-                    sql.contains("SELECT * FROM wp23_active_items WHERE id IN"))
+                    sql.contains("SELECT * FROM (SELECT i.* FROM items i INDEXED BY index_items_id_catalogGeneration"))
                     captured.set(sql to args.toList())
             }, Executor { it.run() }).build()
         try {
@@ -48,7 +48,8 @@ class HubHistoryQueryTest {
                 // table/alias, even on Android 9's pre-materialization-hint SQLite planner.
                 assertFalse(result, Regex("\\bSCAN (?:TABLE )?(?:items|ep|i)(?:\\s|$)")
                     .containsMatchIn(result))
-                assertTrue(result, result.contains("index_items_id_catalogGeneration"))
+                assertTrue(result, Regex("SEARCH (?:TABLE )?\\w+ USING INDEX index_items_id_catalogGeneration \\(id=\\?")
+                    .containsMatchIn(result))
                 return result
             }
             for (source in listOf("", "a")) for (hidden in listOf(emptyList(), listOf("XXX"))) {

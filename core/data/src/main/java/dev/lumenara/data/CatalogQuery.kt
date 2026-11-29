@@ -60,7 +60,7 @@ internal fun representativePredicate(
     if (!filtered) return CatalogPredicate("(i.isRepresentative=1 OR $legacy)")
     val candidate = eligible("v")
     return CatalogPredicate("""(i.isRepresentative=1 OR $legacy OR (i.versionKey!='' AND NOT EXISTS(
-        SELECT 1 FROM wp23_active_items v
+        SELECT 1 FROM ${wp23Items("index_items_versionKey")} v
         WHERE v.versionKey=i.versionKey AND v.versionRank<i.versionRank
         AND NOT ${pendingVersionPredicate("v")}
         ${if (sameCategory) "AND v.category=i.category" else ""} AND ${candidate.sql})))""", candidate.args)
@@ -186,7 +186,7 @@ internal fun preparedBrowseCountQuery(filter: CatalogFilter): SimpleSQLiteQuery?
             parts += "category NOT IN (${filter.hidden.joinToString { "?" }})"
             totalArgs.addAll(filter.hidden)
         }
-        "category_counts"
+        "wp23_active_categories"
     } else {
         if (filter.hidden.isNotEmpty()) {
             // Never sum category counts here: one production can occur in multiple
@@ -201,7 +201,7 @@ internal fun preparedBrowseCountQuery(filter: CatalogFilter): SimpleSQLiteQuery?
         }
         parts += "showAdult=?"
         totalArgs += if (filter.hidden.isEmpty()) 1 else 0
-        "catalog_stats"
+        "wp23_active_stats"
     }
     val fallback = browseStatement(filter, ordered = false)
     return SimpleSQLiteQuery("""SELECT CASE WHEN ${guards.joinToString(" AND ")}

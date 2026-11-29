@@ -12,6 +12,7 @@ internal class Wp12PreparedCatalog(
     val matches: CarryMatch,
     val needsJournal: Boolean,
     val commit: suspend () -> Unit,
+    val finish: suspend () -> Unit,
     private val cleanup: () -> Unit,
 ) : Closeable {
     override fun close() = cleanup()

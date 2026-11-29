@@ -336,7 +336,10 @@ interface LibraryDao : Wp23GenerationDao, Wp19SearchDao, Wp22Dao, Wp22SeriesDao,
         }
     }
 
-    @Query("""SELECT * FROM wp23_active_items WHERE id IN (:ids) AND kind='LIVE'
+    @Query("""SELECT * FROM (SELECT i.* FROM items i INDEXED BY index_items_id_catalogGeneration
+        CROSS JOIN sources s ON s.id=i.source
+        WHERE i.catalogGeneration=COALESCE((SELECT h.generation FROM catalog_heads h WHERE h.source=i.source),0))
+        WHERE id IN (:ids) AND kind='LIVE'
         AND category NOT IN (:hidden) AND (:source='' OR source=:source)""")
     fun liveByIds(source: String, ids: List<String>, hidden: List<String> = emptyList()): Flow<List<Item>>
 

@@ -48,6 +48,7 @@ internal class CatalogImporter(
             if (carryPreferences && prepared.needsJournal) restoreTransaction.run { prepared.commit() }
             else db.withTransaction { prepared.commit() }
             Wp23GenerationProbe.hit("generation-published")
+            prepared.finish()
             wp23CollectGenerations(db)
             val matches = prepared.matches
             android.util.Log.i("LumenaraPerf", "history_carry_over matched=${matches.ids.size} ambiguous=${matches.ambiguous} unmatched=${matches.unmatched}")
@@ -262,7 +263,7 @@ internal class CatalogImporter(
                     })
                 job.ensureActive()
             }
-            return Wp12PreparedCatalog(incoming, matches, matches.ids.isNotEmpty() || recovering.isNotEmpty() || pendingRestores.isNotEmpty(), commit) {
+            return Wp12PreparedCatalog(incoming, matches, matches.ids.isNotEmpty() || recovering.isNotEmpty() || pendingRestores.isNotEmpty(), commit, staging::finish) {
                 generationStage?.close()
                 staged.close()
                 stageDirectory.deleteRecursively()

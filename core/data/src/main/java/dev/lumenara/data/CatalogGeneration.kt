@@ -153,6 +153,7 @@ class Wp23CatalogStage private constructor(
     private val dao get() = live.library()
     private var searchCovered = false
     private var computation: Wp22CatalogState? = null
+    private var pendingInputs = false
     private var preparationClosed = false
 
     suspend fun load() {
@@ -184,8 +185,14 @@ class Wp23CatalogStage private constructor(
         }
         wp23DeleteBatches(live, "wp22_dirty", "source=?", arrayOf(source))
         wp23DeleteBatches(live, "wp22_inputs", "source=?", arrayOf(source))
-        wp23Copy(database, live, "wp22_inputs", "source=?", arrayOf(source))
-        computation = database.library().wp22State(source)
+        // Unlike generation rows, this rebuildable cache still references sources.
+        // A fresh add/restore deliberately has no live source until publication, so
+        // its immediate FK cannot be satisfied here (nor by deferring this batch).
+        pendingInputs = dao.source(source) == null
+        if (!pendingInputs) {
+            wp23Copy(database, live, "wp22_inputs", "source=?", arrayOf(source))
+            computation = database.library().wp22State(source)
+        }
         searchCovered = dao.wp19State()?.done == true || live.openHelper.readableDatabase.query(
             """SELECT NOT EXISTS(SELECT 1 FROM wp23_active_items i WHERE i.source!=? AND NOT EXISTS(
                 SELECT 1 FROM wp19_search_documents d WHERE d.itemId=i.id AND d.search=i.search))""", arrayOf(source)).use {
@@ -193,7 +200,8 @@ class Wp23CatalogStage private constructor(
         }
         live.withTransaction { dao.wp23Generation(Wp23GenerationState(generation, source, ready = true)) }
         Wp23GenerationProbe.hit("generation-ready")
-        close() // The main DB now owns the complete hidden snapshot; restore may prepare more sources.
+        // Keep a new source's private cache until the source itself commits.
+        if (!pendingInputs) close()
     }
 
     /** Caller owns the small publication transaction (and, if needed, the settings journal). */
@@ -208,6 +216,28 @@ class Wp23CatalogStage private constructor(
         computation?.let { dao.wp22SaveState(it) }
         // Coverage was checked before publication; no catalog-size probe under this writer.
         if (searchCovered && dao.wp19State()?.done != true) dao.wp19SaveState(Wp19SearchState(done = true))
+    }
+
+    /** Optional cache work, in bounded transactions AFTER the publication/journal commit.
+     * No completion flag is written until every input is durable. Interruption or a cache
+     * failure leaves the published catalog usable and requests a full computation next time.
+     */
+    suspend fun finish() {
+        if (!pendingInputs) return
+        check(!live.inTransaction())
+        check(dao.source(source) != null && dao.wp23Head(source) == generation)
+        try {
+            wp23Copy(database, live, "wp22_inputs", "source=?", arrayOf(source))
+            database.library().wp22State(source)?.let { state ->
+                live.withTransaction { dao.wp22SaveState(state) }
+            }
+        } catch (failure: Exception) {
+            if (failure is kotlinx.coroutines.CancellationException) throw failure
+            // Cache availability must not turn an already committed restore into a failure.
+        } finally {
+            pendingInputs = false
+            close()
+        }
     }
 
     override fun close() {
@@ -262,7 +292,10 @@ internal suspend fun wp23Copy(from: LibraryDb, to: LibraryDb, table: String, whe
         if (it == "catalogOrder" && table == "wp23_active_items") "rowid AS catalogOrder" else "`$it`"
     }
     from.openHelper.readableDatabase.query("SELECT $readProjection FROM $table WHERE $where", args).use { rows ->
-        val sql = "INSERT OR REPLACE INTO $target ($projection) VALUES (${columns.joinToString(",") { "?" }})"
+        // Identities own user relations: REPLACE would delete those children on conflict.
+        // Other targets are private copies or explicitly cleared, childless cache tables.
+        val conflict = if (target == "content_identity") "IGNORE" else "REPLACE"
+        val sql = "INSERT OR $conflict INTO $target ($projection) VALUES (${columns.joinToString(",") { "?" }})"
         while (true) {
             currentCoroutineContext().ensureActive()
             val batch = ArrayList<Array<Any?>>(64)

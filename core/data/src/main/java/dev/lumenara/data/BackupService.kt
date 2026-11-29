@@ -152,6 +152,9 @@ internal class BackupService(
                 metadata.configure(data.tmdbToken)
                 preferences.saveWp12PendingRestore(data, sourceIds, data.items.map { it.id }.toSet() - itemIds.keys)
             })
+            // New sources now exist, so their source-backed computation caches can load
+            // without extending the atomic restore transaction or weakening their FKs.
+            for (catalog in prepared) catalog.finish()
         } finally {
             prepared.asReversed().forEach { it.close() }
         }
