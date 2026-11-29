@@ -1,57 +1,49 @@
 # VLC stop ownership
 
-libVLC 3's synchronous `MediaPlayer.stop()` holds its native input lock while
-joining input/decoder/vout threads. `VlcEngine.stop()` first removes the listener
-and detaches views on Main, before that lock can be taken. This disables
-VideoHelper/AWindow layout work and SurfaceHolder callbacks that can otherwise
-enter JNI during the join. The app unpublishes its UI player before starting stop;
-Main never joins the worker or waits for the playback mutex synchronously.
+The detach-before-stop experiment in PR #74 and the output-readiness and adapter
+retirement compensation in PR #78 were reverted. The reported API 36 emulator
+engine-switch failures included libEGL `native_window_api_connect ... already
+connected`: libVLC's vout keeps the shared native window connected until
+`MediaPlayer.stop()` returns. Detaching Java views first does not establish that
+the window is available to the next decoder. The restored lifecycle follows the
+ordering used before #74, when repeated Media3 ↔ VLC smoke and device runs passed.
 
-The normal sequence is detach → cancel reads → native stop → clear media → close
-fd. Healthy channel changes retain the native player, VLCVideoLayout and inflated
-SurfaceViews, reattaching those same views for the next input. The 80 ms zap
-coalescing remains unchanged.
+Attempts are serialized by `VlcEngine.withPlayer`. Cleanup removes the event
+listener on Main, saves progress and unbinds the session, then performs
+**cancel reads → native stop → clear media → close descriptor** on IO in a
+non-cancellable context. The input-handoff gate is released only after this
+cleanup completes. There is no stop watchdog, abandoned worker or adapter
+retirement/replacement path.
 
-The engine binds each input's layout on Main and checks the exact player's vout
-again for every play request (including focus gain). `areViewsAttached()` also
-includes libVLC's waiting-for-surfaces state: native play is deferred until
-`onSurfacesCreated`, without blocking Main. Stop clears the pending play request
-before detaching, so a late surface callback cannot restart a stopping input.
-DPAD focus/layout effects do not own video attachment.
+Channel changes and retries retain the native player and its attached output.
+The app attaches views on Main when publishing a different player, then requests
+play through the audio-focus owner. It uses libVLC's normal surface-created
+callback rather than adding a separate readiness gate. Final release waits for
+the engine mutex and stop/descriptor cleanup, detaches views on Main, then
+releases the native player on IO. Stop must return before final view detachment.
+The 80 ms zap coalescing remains unchanged.
 
-TS uses a blocking pipe: a deferred play backpressures the writer, and closing
-the writer at HTTP EOF preserves buffered bytes for a later reader. The read fd
-stays owned until native stop returns. Pump completion logs include source bytes,
-completed pipe-write bytes, EOF and failure state; pending-video logs add native
-read/demux/decoder counters every five seconds. The UI media-generation counter
-increments at binding and again on `Opening` to invalidate subtitle work; this
-does not reopen the input. Logs include the binding and input ids to distinguish
-that counter from a new open.
+VLC events are copied and marshalled to Main, and `VLCVideoLayout` is inflated in
+`AndroidView.factory` on Main. View publication remains deferred through
+`rememberDeferredUiCallback` so it cannot re-enter Compose measurement. The later
+Main-confined UI collection and non-forcing scroll requests are retained.
 
-The optimized smoke fails immediately on native vout errors, allows 30 seconds
-without a positive Vout or displayed frame, and requires a displayed frame within
-60 seconds even when Vout is positive. A successful x86 device trace took about
-14.5 seconds from play to its first frame, exceeding the former 10-second cutoff.
-The input's video-stat observer covers the same 60-second frame budget.
+The `LumenaraVlc` lifecycle traces remain. TS pump diagnostics report source and
+completed pipe-write bytes, EOF and failures; they do not change descriptor
+ownership. A bounded, attempt-owned video-stat observer reports each input's
+first displayed frame, including engine switches without a zap performance
+token, and logs native counters every five seconds while waiting. The optimized
+smoke still requires a displayed frame after each engine switch and channel
+change, with a 60-second frame budget and a 30-second missing-vout bound. These
+observation budgets do not limit native stop or transfer its ownership.
 
-JNI cannot be cancelled with a coroutine timeout. A dedicated daemon owns each
-stop and its exact player/input pair; the coroutine waits at most 10 seconds. On
-timeout, a log contains only the operation budget and cached input state. The
-adapter retires permanently and rejects further opens, allowing the session mutex
-and input-handoff gate to be released. The session replaces a retired adapter
-before its next attempt and publishes a fresh layout; queued attempts with the
-old layout generation are discarded. A retired player's surface must never be
-given to another decoder. Healthy attempts reuse both adapter and layout.
+**Risk:** synchronous JNI stop cannot be interrupted by a coroutine timeout. As
+before #74, a stop that never returns can hold the engine mutex and input-handoff
+gate indefinitely. This restoration deliberately removes the ten-second
+retirement workaround; it does not claim to bound native teardown.
 
-**Trade-off:** a stop that never returns retains its player, fd, native codec and
-daemon until process death. Neither concurrent release nor closing a live native
-fd is safe. If stop returns later, that worker clears media, closes the fd and
-releases the abandoned player. A throwing stop retains the pair as well, because
-its native ownership is unknown. Retirement prevents repeated attempts from
-accumulating more stuck players on the same adapter. This bounds the application
-wait, not the native thread's lifetime; playback cannot resume on that adapter.
-
-`DeviceTestTimeout` captures all Java stacks before failing long instrumentation
-tests, including blocked Main and JNI callers. The device runner retains these in
-raw instrumentation output without requiring root; see
-[the runner documentation](../scripts/test-results/Wp01README.md).
+`DeviceTestTimeout` and the host runner's thread-dump capture are retained as
+test infrastructure. The rule captures all Java stacks before failing long
+instrumentation tests, including blocked Main and JNI callers. The runner
+retains streamed stacks in raw instrumentation output without requiring root;
+see [the runner documentation](../scripts/test-results/Wp01README.md).

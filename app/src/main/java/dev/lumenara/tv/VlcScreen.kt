@@ -95,9 +95,8 @@ internal fun VlcScreen(
     // View inflation belongs to AndroidView on Main, never pausable/prefetched composition.
     // Playback waits for publication, so null -> view cannot cancel an already-open input.
     val controller = remember(context, model) { Wp18VlcPlayback(context, model) }
-    val outputGeneration = controller.outputGeneration
-    var layout by remember(context, outputGeneration) { mutableStateOf<VLCVideoLayout?>(null) }
-    val publishLayout = rememberDeferredUiCallback<VLCVideoLayout>(context, outputGeneration) { layout = it }
+    var layout by remember(context) { mutableStateOf<VLCVideoLayout?>(null) }
+    val publishLayout = rememberDeferredUiCallback<VLCVideoLayout>(context) { layout = it }
     val player by controller::player
     val activeMediaId by controller::activeMediaId
     val currentItemId by rememberUpdatedState(item.id)
@@ -174,7 +173,7 @@ internal fun VlcScreen(
     }
     LaunchedEffect(subtitlePlayer, subtitle?.uri) {
         withContext(Dispatchers.Main.immediate) {
-            if (subtitle == null) subtitlePlayer?.takeIf { it === player }?.let { if (it.spuTrack != -1) it.setSpuTrack(-1) }
+            if (subtitle == null) subtitlePlayer?.let { if (it.spuTrack != -1) it.setSpuTrack(-1) }
         }
     }
     LaunchedEffect(context, subtitle?.uri, subtitle?.mimeType) {
@@ -380,9 +379,9 @@ internal fun VlcScreen(
     LaunchedEffect(controller) {
         try { awaitCancellation() } finally { controller.release() }
     }
-    LaunchedEffect(controller, layout, outputGeneration, item.id, item.encryptedUrl, retry.generation) {
+    LaunchedEffect(controller, layout, item.id, item.encryptedUrl, retry.generation) {
         val surface = layout ?: return@LaunchedEffect
-        controller.run(item, session, retry, surface, outputGeneration, liveUrls, unsupportedLive)
+        controller.run(item, session, retry, surface, liveUrls, unsupportedLive)
     }
     Box(
         Modifier.fillMaxSize()
@@ -411,26 +410,24 @@ internal fun VlcScreen(
             }
             .focusable()
     ) {
-        key(outputGeneration) {
-            AndroidView(
-                factory = { viewContext ->
-                    requireMainThread()
-                    VLCVideoLayout(viewContext).apply {
-                        // VLC adds native SurfaceViews after attachViews; keep remote focus in Compose.
-                        descendantFocusability = android.view.ViewGroup.FOCUS_BLOCK_DESCENDANTS
-                        isFocusable = false
-                        isFocusableInTouchMode = false
-                    }.also(publishLayout)
-                },
-                update = {
-                    requireMainThread()
-                    it.descendantFocusability = android.view.ViewGroup.FOCUS_BLOCK_DESCENDANTS
-                    it.isFocusable = false
-                    it.isFocusableInTouchMode = false
-                },
-                modifier = Modifier.fillMaxSize().focusProperties { canFocus = false },
-            )
-        }
+        AndroidView(
+            factory = { viewContext ->
+                requireMainThread()
+                VLCVideoLayout(viewContext).apply {
+                    // VLC adds native SurfaceViews after attachViews; keep remote focus in Compose.
+                    descendantFocusability = android.view.ViewGroup.FOCUS_BLOCK_DESCENDANTS
+                    isFocusable = false
+                    isFocusableInTouchMode = false
+                }.also(publishLayout)
+            },
+            update = {
+                requireMainThread()
+                it.descendantFocusability = android.view.ViewGroup.FOCUS_BLOCK_DESCENDANTS
+                it.isFocusable = false
+                it.isFocusableInTouchMode = false
+            },
+            modifier = Modifier.fillMaxSize().focusProperties { canFocus = false },
+        )
         if (!panel && !sleepCountdown) FullscreenOverlay(model, item, group, fullscreen, select, { panel = true },
             playerUi.position, playerUi.duration,
             if (item.kind == "EPISODE" && episodeCatalog?.neighbor(item.id, 1) != null) next else null,
@@ -510,7 +507,6 @@ internal fun VlcScreen(
                     if (item.introStartMs >= 0)
                         item {
                             IntroSkip(item, playerUi.position, playerUi.duration) {
-                                if (p !== player) return@IntroSkip
                                 p.setTime(item.introEndMs)
                                 panel = false
                             }
@@ -524,10 +520,10 @@ internal fun VlcScreen(
                     if (playerUi.seekable)
                         item {
                             Column {
-                                PlayerOption(onClick = { if (p === player) p.setTime((p.time - 10000).coerceAtLeast(0)) }) {
+                                PlayerOption(onClick = { p.setTime((p.time - 10000).coerceAtLeast(0)) }) {
                                     Text("−10 sn")
                                 }
-                                PlayerOption(onClick = { if (p === player) p.setTime(p.time + 10000) }) { Text("+10 sn") }
+                                PlayerOption(onClick = { p.setTime(p.time + 10000) }) { Text("+10 sn") }
                             }
                         }
                     item { PlaybackSection("SES") }
@@ -541,7 +537,6 @@ internal fun VlcScreen(
                     }
                     if (audioExpanded) items(audioTracks) { track ->
                         PlayerOption(onClick = {
-                            if (p !== player) return@PlayerOption
                             p.setAudioTrack(track.id)
                             refreshCurrentUi(p)
                             audioExpanded = false
@@ -562,7 +557,6 @@ internal fun VlcScreen(
                     }
                     if (textExpanded) items(textTracks) { track ->
                         PlayerOption(onClick = {
-                            if (p !== player) return@PlayerOption
                             p.setSpuTrack(track.id)
                             refreshCurrentUi(p)
                             textExpanded = false
