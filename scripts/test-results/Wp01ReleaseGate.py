@@ -31,14 +31,21 @@ def select_run(runs, sha, repository):
     return max(matching, key=lambda run: (run["run_number"], run["id"]))
 
 
+OPT_IN_JOBS = frozenset({"baseline-profile"})
+
+
 def check_run(run, jobs):
     if run.get("status") != "completed" or run.get("conclusion") != "success":
         raise ReleaseError("Latest Android CI run for this SHA is not completed and successful")
     names = {job.get("name") for job in jobs}
     if not {"build", "device"}.issubset(names):
         raise ReleaseError("Android CI must include successful build and aggregate device jobs")
-    if any(job.get("status") != "completed" or job.get("conclusion") != "success" for job in jobs):
-        raise ReleaseError("Every Android CI job must finish successfully (no skipped jobs)")
+    for job in jobs:
+        # The opt-in workflow_dispatch S2 profile job is always skipped on push runs.
+        if job.get("name") in OPT_IN_JOBS and job.get("status") == "completed" and job.get("conclusion") == "skipped":
+            continue
+        if job.get("status") != "completed" or job.get("conclusion") != "success":
+            raise ReleaseError("Every Android CI job must finish successfully (no skipped jobs)")
 
 
 def output(argv):
