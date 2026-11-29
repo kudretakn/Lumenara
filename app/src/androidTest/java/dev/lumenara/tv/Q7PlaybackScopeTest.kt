@@ -24,7 +24,7 @@ import org.junit.Assert.*
 import org.junit.Rule
 import org.junit.Test
 
-/** Real remote/engine integration. Requires the two number-controller caller lines in Deferred. */
+/** Real remote/engine integration for category-filtered and source-wide searches. */
 class Q7PlaybackScopeTest {
     @get:Rule val screen = createAndroidComposeRule<MainActivity>()
 
@@ -67,20 +67,28 @@ class Q7PlaybackScopeTest {
                     repo.livePage(checkNotNull(source), "", "", "", 224, 0).first()
                 }
                 assertEquals(224, rows.size)
-                val scope = Q7LiveScope.list(checkNotNull(source), "News", "keep")
-                val members = rows.filter { it.category == "News" && it.search.contains("keep") }
-                val initialRows = members.take(LIVE_PAGE_SIZE)
+                val scopes = listOf(
+                    Q7LiveScope.list(checkNotNull(source), category = "News", query = "keep"),
+                    Q7LiveScope.list(checkNotNull(source), query = "keep"),
+                )
                 val model = screen.runOnUiThread { ViewModelProvider(screen.activity)[LibraryModel::class.java] }
                 // In-window, beyond all five retained pages, and outside the current list.
-                for (targetIndex in listOf(4, 220, 1)) {
+                // Other/Keep is outside the News search but inside the source-wide search.
+                val cases = scopes.flatMap { scope -> listOf(4, 220, 1).map { scope to it } }
+                for ((scope, targetIndex) in cases) {
+                    val members = rows.filter { (scope.category.isEmpty() || it.category == scope.category) &&
+                        it.search.contains(scope.query) }
+                    val initialRows = members.take(LIVE_PAGE_SIZE)
                     val target = rows[targetIndex]
-                    val expectedScope = if (targetIndex == 1) Q7LiveScope.ownCategory(target) else scope
-                    val expected = if (targetIndex == 1) rows.filter { it.category == "Other" } else members
+                    val inScope = target in members
+                    runBlocking { assertEquals(inScope, q7ScopeContains(model, scope, target.id)) }
+                    val expectedScope = if (inScope) scope else Q7LiveScope.ownCategory(target)
+                    val expected = if (inScope) members else rows.filter { it.category == target.category }
                     val next = expected[expected.indexOfFirst { it.id == target.id } + 1]
                     var actualGroup: List<Item>? = null
                     screen.runOnUiThread {
                         screen.activity.setContent {
-                            LumenaraTheme { key(targetIndex) {
+                            LumenaraTheme { key(scope, targetIndex) {
                                 var selected by remember { mutableStateOf(rows[0]) }
                                 var group by remember { mutableStateOf<List<Item>>(LiveChannelGroup(initialRows, scope)) }
                                 SideEffect { actualGroup = group }

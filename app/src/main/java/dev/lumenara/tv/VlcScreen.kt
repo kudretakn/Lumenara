@@ -87,7 +87,7 @@ internal fun VlcScreen(
     }
     BackHandler { if (panel) panel = false else if (!fullscreen.dismiss()) back() }
     if (!life.isAtLeast(Lifecycle.State.STARTED)) return
-    val numbers = if (item.kind == "LIVE") rememberLiveNumberControl(model, item.source, item.id, select) else null
+    val numbers = if (item.kind == "LIVE") rememberLiveNumberControl(model, item.source, item.id, group, select) else null
     val retry = rememberLiveRetry(item.id, ownership = session)
     val context = LocalContext.current
     val composeView = LocalView.current
