@@ -17,6 +17,8 @@ internal class Wp18VlcPlayback(private val context: Context, private val model: 
     private val adapter = VlcEngine(context, PlaybackNetwork { Transport.client(it) })
     var player by mutableStateOf<MediaPlayer?>(null)
         private set
+    var outputGeneration by mutableLongStateOf(0L)
+        private set
     var activeMediaId by mutableStateOf<String?>(null)
         private set
     var nativePlaying by mutableStateOf(false)
@@ -52,7 +54,7 @@ internal class Wp18VlcPlayback(private val context: Context, private val model: 
             activeMediaId = null
         }
     }
-    suspend fun run(item: Item, session: PlaybackOwnership, retry: LiveRetry, layout: VLCVideoLayout,
+    suspend fun run(item: Item, session: PlaybackOwnership, retry: LiveRetry, layout: VLCVideoLayout, layoutGeneration: Long,
         liveUrls: LiveUrlCache, unsupportedLive: (() -> Unit)?) = withContext(Dispatchers.Main.immediate) {
         // Compose effects can use a test/prefetch dispatcher. Own all session/UI writes on Main.
         requireMainThread()
@@ -66,6 +68,9 @@ internal class Wp18VlcPlayback(private val context: Context, private val model: 
         val playbackScope = this
         android.util.Log.d("LumenaraVlc", "playback waiting for mutex retry=${retry.generation}")
         adapter.withPlayer {
+            // A queued zap/retry can have captured the window abandoned by the previous stop.
+            // Let Compose publish a fresh AndroidView before this attempt acquires an input.
+            if (layoutGeneration != adapter.outputGeneration) return@withPlayer
             android.util.Log.d("LumenaraVlc", "playback acquired mutex")
             session.awaitInputRelease()
             val inputRelease = session.holdInput()
@@ -219,7 +224,7 @@ internal class Wp18VlcPlayback(private val context: Context, private val model: 
                         activeMediaId = item.id
                         mediaGeneration++
                         player = p
-                        if (needsSurface) p.attachViews(surface, null, true, false)
+                        if (needsSurface) adapter.attachViews(surface)
                         // libVLC may also call play() from its surface-created callback.
                         // Serialize that callback and the initial request on Main.
                         if (session.wantsPlay) focusOwner.play() else focusOwner.pause()
@@ -298,10 +303,18 @@ internal class Wp18VlcPlayback(private val context: Context, private val model: 
                                 }
                             }
                         } finally {
-                            // stop() joins the old native input before its descriptor closes.
-                            // Keep the player and attached output for the next channel/retry.
+                            // Keep normal stop -> clear -> fd-close and reuse. Only a timed-out
+                            // stop abandons all three and requires a different native window.
                             try { adapter.stop() } finally {
-                                withContext(Dispatchers.Main.immediate) { session.releaseInput(inputRelease) }
+                                withContext(Dispatchers.Main.immediate) {
+                                    if (this@Wp18VlcPlayback.outputGeneration != adapter.outputGeneration) {
+                                        player = null
+                                        activeMediaId = null
+                                        inputHasPlayed = false
+                                        this@Wp18VlcPlayback.outputGeneration = adapter.outputGeneration
+                                    }
+                                    session.releaseInput(inputRelease)
+                                }
                             }
                         }
                     }

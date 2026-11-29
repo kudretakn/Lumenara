@@ -14,6 +14,7 @@ import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
 import org.videolan.libvlc.Media
 import org.videolan.libvlc.MediaPlayer
+import org.videolan.libvlc.util.VLCVideoLayout
 
 /** Owns native creation and input teardown. The app serializes attempts with [withPlayer]. */
 class VlcEngine(private val context: Context, private val network: PlaybackNetwork) : PlaybackEngine {
@@ -22,6 +23,9 @@ class VlcEngine(private val context: Context, private val network: PlaybackNetwo
     @Volatile private var player: MediaPlayer? = null
     @Volatile private var input: VlcInput? = null
     @Volatile private var operation = "idle"
+    private val stopGuard = VlcStopGuard()
+    private var output: VLCVideoLayout? = null
+    val outputGeneration: Long get() = stopGuard.outputGeneration
     private val mainHandler = Handler(Looper.getMainLooper())
     private val events = VlcEventDispatcher<Event>(
         postToMain = { check(mainHandler.post(it)) { "Main rejected VLC event" } },
@@ -58,6 +62,13 @@ class VlcEngine(private val context: Context, private val network: PlaybackNetwo
 
     suspend fun <T> withPlayer(block: suspend VlcEngine.() -> T): T = mutex.withLock { block() }
 
+    /** Same Main-thread attachment as before; retain the window if its player must be abandoned. */
+    fun attachViews(layout: VLCVideoLayout) {
+        checkThread()
+        output = layout
+        checkNotNull(player).attachViews(layout, null, true, false)
+    }
+
     /** Called inside withPlayer; cancellation cannot strand a descriptor or partially installed media. */
     suspend fun open(address: String, allowHttp: Boolean, start: Long, live: Boolean): MediaPlayer =
         withContext(Dispatchers.IO) {
@@ -89,13 +100,23 @@ class VlcEngine(private val context: Context, private val network: PlaybackNetwo
 
     /** Inside withPlayer, after detaching the event listener. Never close an fd before native stop. */
     override suspend fun stop(): Unit = withContext(NonCancellable + Dispatchers.IO) {
-        dev.lumenara.player.api.wp18CloseInput(
+        val p = player
+        stopGuard.closeInput(
             cancelReads = { trace("input-cancel") { input?.cancel() } },
             stopNative = {
-                trace("native-stop") { player?.stop() }
-                trace("media-clear") { player?.media = null }
+                trace("native-stop") { if (p == null) true else stopGuard.awaitStop { p.stop() } }
             },
+            clearMedia = { trace("media-clear") { p?.media = null } },
             closeDescriptor = { trace("fd-close") { try { input?.close() } finally { input = null } } },
+            abandon = {
+                // Keep strong references for process lifetime: finalizers must not close the fd
+                // or release/detach a player/window whose native stop may still be running.
+                synchronized(abandonedOutputs) { abandonedOutputs.add(listOf(p, input, output)) }
+                player = null
+                input = null
+                output = null
+                Log.w("LumenaraVlc", "native-stop timeout boundMs=10000 abandoned outputGeneration=$outputGeneration")
+            },
         )
     }
 
@@ -112,6 +133,11 @@ class VlcEngine(private val context: Context, private val network: PlaybackNetwo
                 trace("surface-detach") { p?.detachViews() }
             }
             withContext(Dispatchers.IO) { trace("player-release") { p?.release() } }
+            output = null
         }
+    }
+
+    companion object {
+        private val abandonedOutputs = mutableListOf<List<Any?>>()
     }
 }
