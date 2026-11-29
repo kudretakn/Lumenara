@@ -157,6 +157,7 @@ internal class CatalogImporter(
             // Xtream episodes are lazy, so absence from its top-level catalog proves nothing.
             val playlistEpisodes = if (spec.user.isEmpty())
                 old.filter { it.kind == "EPISODE" }.map { it.id }.toSet() else emptySet()
+            val removedPlaylistEpisodes = playlistEpisodes - incomingIds - matches.ids.keys
             StartupPerf.elapsed("refresh_history_carry_over", carryStart)
             val staging = Wp23CatalogStage.create(context, db, source)
             generationStage = staging
@@ -248,7 +249,7 @@ internal class CatalogImporter(
                 }
                 val lateRows = wp23RetainLateState(db, source.id, staging.generation,
                     matches.ids.keys + playlistEpisodes)
-                staging.publish(source.copy(refreshed = token, count = preparedCount + lateRows))
+                staging.publish(source.copy(refreshed = token, count = preparedCount + lateRows), removedPlaylistEpisodes)
                 wp23ShareVersionMarks(db, source.id)
                 if (carryPreferences && pendingRestores.isNotEmpty()) retryPending(source.id, spec, incoming)
                 if (carryPreferences && matches.ids.isNotEmpty()) {

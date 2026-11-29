@@ -205,14 +205,25 @@ class Wp23CatalogStage private constructor(
     }
 
     /** Caller owns the small publication transaction (and, if needed, the settings journal). */
-    suspend fun publish(row: Source) {
+    suspend fun publish(row: Source, removedPlaylistEpisodes: Set<String> = emptySet()) {
         require(row.id == source)
+        check(live.inTransaction())
         check(dao.wp23Ready(source, generation) == true)
         Wp23GenerationProbe.hit("generation-before-publish")
         dao.save(row)
         dao.wp23Generation(Wp23GenerationState(generation, source, ready = true, published = true))
         dao.wp23Head(Wp23CatalogHead(source, generation))
         Wp23GenerationProbe.hit("generation-pointer")
+        // A complete M3U refresh explicitly deletes unmatched, removed episodes and their
+        // user state (the pre-generation prunePlaylist contract). This is content deletion,
+        // not old-generation collection: never delete an identity that is still active.
+        // Keep deletion in the pointer transaction so rollback restores catalog AND state.
+        for (ids in removedPlaylistEpisodes.chunked(64)) {
+            live.openHelper.writableDatabase.execSQL("""DELETE FROM content_identity
+                WHERE source=? AND id IN (${ids.joinToString(",") { "?" }})
+                AND NOT EXISTS(SELECT 1 FROM wp23_active_items i WHERE i.id=content_identity.id)""",
+                (listOf(source) + ids).toTypedArray())
+        }
         computation?.let { dao.wp22SaveState(it) }
         // Coverage was checked before publication; no catalog-size probe under this writer.
         if (searchCovered && dao.wp19State()?.done != true) dao.wp19SaveState(Wp19SearchState(done = true))
