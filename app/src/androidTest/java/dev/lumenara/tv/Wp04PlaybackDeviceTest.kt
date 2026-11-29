@@ -12,6 +12,7 @@ import androidx.activity.compose.setContent
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.runtime.*
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.test.*
 import androidx.compose.ui.test.junit4.createAndroidComposeRule
 import androidx.lifecycle.*
 import androidx.lifecycle.compose.LocalLifecycleOwner
@@ -141,17 +142,35 @@ class Wp04PlaybackDeviceTest {
         fun awaitState(reason: String, timeoutMs: Long = 10_000, condition: () -> Boolean) {
             phase.set(reason)
             android.util.Log.i("LumenaraWp04", reason)
-            screen.waitUntil(conditionDescription = reason, timeoutMillis = timeoutMs) {
-                onMain {
-                    val view = layout()
-                    lastPlaybackState.set("lifecycle=${owner.lifecycle.currentState} layout=${view != null} " +
-                        "keepScreenOn=${view?.keepScreenOn} wantsPlay=${session.wantsPlay} bound=${session.hasBoundMedia}")
-                    condition()
+            try {
+                screen.waitUntil(conditionDescription = reason, timeoutMillis = timeoutMs) {
+                    onMain {
+                        val view = layout()
+                        lastPlaybackState.set("lifecycle=${owner.lifecycle.currentState} layout=${view != null} " +
+                            "attached=${view?.isAttachedToWindow} windowFocus=${screen.activity.hasWindowFocus()} " +
+                            "keepScreenOn=${view?.keepScreenOn} wantsPlay=${session.wantsPlay} bound=${session.hasBoundMedia}")
+                        condition()
+                    }
                 }
+            } catch (failure: ComposeTimeoutException) {
+                throw AssertionError("WP04 $reason; ${lastPlaybackState.get()}", failure)
             }
         }
         fun awaitAwake(awake: Boolean, reason: String) {
             awaitState("$reason: keepScreenOn=$awake", 30_000) { layout()?.keepScreenOn == awake }
+        }
+        fun sendRemoteKey(code: Int, reason: String) {
+            // Media binding and layout publication precede VlcScreen's post-layout
+            // focus requests. A native media key sent in that gap is simply lost.
+            val focusedPlayer = hasTestTag("vlc-player") and isFocused()
+            screen.wp21AwaitNode(focusedPlayer)
+            screen.wp21AwaitWindowFrames()
+            screen.wp21AwaitNode(focusedPlayer)
+            awaitState("$reason: attached player window has focus") {
+                screen.activity.hasWindowFocus() && layout()?.isAttachedToWindow == true
+            }
+            phase.set(reason)
+            test.sendKeyDownUpSync(code)
         }
         try {
             awaitAwake(true, "initial playback")
@@ -166,8 +185,7 @@ class Wp04PlaybackDeviceTest {
             awaitAwake(true, "focus regain resumes playback")
             screen.runOnIdle { assertEquals(AudioManager.AUDIOFOCUS_REQUEST_GRANTED, manager.requestAudioFocus(interruption)) }
             awaitAwake(false, "second transient focus loss")
-            phase.set("send user pause")
-            test.sendKeyDownUpSync(KeyEvent.KEYCODE_MEDIA_PAUSE)
+            sendRemoteKey(KeyEvent.KEYCODE_MEDIA_PAUSE, "send user pause")
             awaitState("user pause clears play intent") { !session.wantsPlay }
             screen.runOnIdle { manager.abandonAudioFocusRequest(interruption) }
             phase.set("focus regain after user pause: await idle")
@@ -177,16 +195,18 @@ class Wp04PlaybackDeviceTest {
             screen.runOnIdle { owner.registry.currentState = Lifecycle.State.CREATED }
             awaitState("Home removes VLC layout") { layout() == null }
             awaitInputRelease(session, "Home input teardown")
+            awaitState("Home detaches the old VLC layout") { !oldLayout.isAttachedToWindow }
             assertFalse("Home clears the removed view's screen flag", onMain { oldLayout.keepScreenOn })
             screen.runOnIdle { owner.registry.currentState = Lifecycle.State.RESUMED }
             awaitAwake(false, "Home return retains user pause")
             awaitState("Home return binds fresh media", 30_000) { session.hasBoundMedia }
             onMain {
+                assertNotSame("Home return creates a fresh layout", oldLayout, checkNotNull(layout()))
                 assertFalse("Home return preserves user intent", session.wantsPlay)
                 assertFalse("Bound media stays paused after Home return", checkNotNull(layout()).keepScreenOn)
             }
-            phase.set("send user play after Home")
-            test.sendKeyDownUpSync(KeyEvent.KEYCODE_MEDIA_PLAY)
+            sendRemoteKey(KeyEvent.KEYCODE_MEDIA_PLAY, "send user play after Home")
+            awaitState("user play after Home sets play intent") { session.wantsPlay }
             awaitAwake(true, "user play after Home")
             screen.runOnIdle {
                 oldLayout = checkNotNull(layout())

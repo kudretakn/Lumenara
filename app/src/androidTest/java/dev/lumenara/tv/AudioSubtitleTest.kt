@@ -1,5 +1,7 @@
 package dev.lumenara.tv
 
+import android.view.View
+import android.view.ViewGroup
 import androidx.activity.compose.setContent
 import androidx.compose.ui.input.key.Key
 import androidx.compose.ui.semantics.SemanticsActions
@@ -20,19 +22,58 @@ import okio.Buffer
 import org.junit.Assert.*
 import org.junit.Rule
 import org.junit.Test
+import org.videolan.libvlc.util.VLCVideoLayout
 
 class AudioSubtitleTest {
     @get:Rule val screen = createAndroidComposeRule<MainActivity>()
     private fun waitFor(matcher: SemanticsMatcher) {
-        screen.waitUntil(30_000) { screen.onAllNodes(matcher).fetchSemanticsNodes().isNotEmpty() }
+        screen.wp21AwaitNode(matcher)
     }
     private fun select(matcher: SemanticsMatcher) {
-        waitFor(matcher)
-        screen.onNode(matcher).performSemanticsAction(SemanticsActions.RequestFocus)
-        waitFor(matcher and isFocused())
+        val target = matcher and isEnabled()
+        waitFor(target)
+        // A lazy row can exist before a post-layout focus restoration has run.
+        screen.wp21AwaitWindowFrames()
+        screen.onNode(target).assertIsDisplayed().performSemanticsAction(SemanticsActions.RequestFocus)
+        waitFor(target and isFocused())
         // Keep remote activation in the window containing this verified focused row.
-        screen.onNode(matcher and isFocused()).performKeyInput { pressKey(Key.DirectionCenter) }
+        screen.onNode(target and isFocused()).performKeyInput { pressKey(Key.DirectionCenter) }
         screen.waitForIdle()
+    }
+    private fun resumeFromDetails() {
+        screen.wp21AwaitNode(hasTestTag("version-menu"), present = false)
+        // Scroll to the action itself: index 0 is the heading, and focus restoration
+        // from the version popup can otherwise race our request on the action row.
+        screen.wp21ScrollTo("details-content", hasTestTag("details-play"))
+        waitFor(hasTestTag("details-play") and hasText("Devam et"))
+        select(hasTestTag("details-play"))
+    }
+    private fun awaitVlcPlaybackAfterSwitch() {
+        waitFor(hasTestTag("vlc-player"))
+        // Subtitle attachment needs native Playing, not just the newly composed box.
+        // Keep native startup failures red, with their actual phase instead of a
+        // misleading subtitle-selector timeout after the preparation watchdog fires.
+        val failure = hasText("Yayın yanıt vermedi. Yeniden deneyin.") or
+            hasText("VLC bu yayını oynatamadı.") or
+            hasText("VLC bu kaynakta TS, MKV veya konumlandırılabilir MP4 dosyası gerektirir.")
+        screen.wp21Await("VLC native Playing after engine switch") {
+            if (screen.onAllNodes(failure).fetchSemanticsNodes().isNotEmpty()) {
+                fail("VLC startup failed before subtitle attachment after engine switch:\n${screen.onRoot().printToString()}")
+            }
+            screen.runOnUiThread {
+                findVlcLayout(screen.activity.window.decorView)?.let {
+                    it.isAttachedToWindow && it.keepScreenOn
+                } == true
+            }
+        }
+        waitFor(hasTestTag("vlc-player") and isFocused())
+    }
+    private fun findVlcLayout(view: View): VLCVideoLayout? {
+        if (view is VLCVideoLayout) return view
+        if (view is ViewGroup) for (index in 0 until view.childCount) {
+            findVlcLayout(view.getChildAt(index))?.let { return it }
+        }
+        return null
     }
     private fun returnToDetails() {
         // Options and the startup timeline each consume Back. Observe each result before
@@ -165,8 +206,9 @@ class AudioSubtitleTest {
                 waitFor(isFocused() and hasAnyAncestor(hasTestTag("version-menu")))
                 capture("versions")
                 select(hasTestTag("version-SUBTITLED"))
-                screen.onNodeWithTag("details-content").performScrollToIndex(0)
-                select(hasText("Devam et"))
+                screen.wp21AwaitNode(hasTestTag("version-menu"), present = false)
+                waitFor(hasTestTag("version-picker") and isFocused())
+                resumeFromDetails()
                 screen.waitUntil(30_000) { videoRequested.get() == "102.mp4" }
                 screen.wp21AwaitMedia3Ready(runBlocking { repo.address(subtitledVersion) })
                 waitFor(hasContentDescription("Tam ekran oynatıcı") and isFocused())
@@ -203,8 +245,7 @@ class AudioSubtitleTest {
                 assertNotNull(repo.subtitles.cache.find(key))
                 // Close and reopen: the same UTF-8 cache is attached with no subtitle request.
                 returnToDetails()
-                screen.onNodeWithTag("details-content").performScrollToIndex(0)
-                select(hasText("Devam et"))
+                resumeFromDetails()
                 waitFor(cue)
                 screen.wp21AwaitMedia3Ready(runBlocking { repo.address(dubbedVersion) })
                 assertEquals(2, searches.get()); assertEquals(1, downloads.get())
@@ -223,8 +264,7 @@ class AudioSubtitleTest {
                 screen.wp21AwaitNode(hasTestTag("player-options"), present = false)
                 screen.onNodeWithTag("player-options").assertDoesNotExist()
                 returnToDetails()
-                screen.onNodeWithTag("details-content").performScrollToIndex(0)
-                select(hasText("Devam et"))
+                resumeFromDetails()
                 waitFor(cue)
                 screen.wp21AwaitMedia3Ready(runBlocking { repo.address(dubbedVersion) })
                 assertEngineDelay(300_000L)
@@ -232,6 +272,7 @@ class AudioSubtitleTest {
                 screen.dpad(Key.Menu)
                 optionsScrollTo(hasText("Motor: Media3/VLC"))
                 select(hasText("Motor: Media3/VLC"))
+                awaitVlcPlaybackAfterSwitch()
                 waitFor(SemanticsMatcher.expectValue(SemanticsProperties.StateDescription, "İndirilen altyazı etkin"))
                 assertEngineDelay(300_000L)
                 waitFor(hasContentDescription("Tam ekran oynatıcı") and isFocused())
