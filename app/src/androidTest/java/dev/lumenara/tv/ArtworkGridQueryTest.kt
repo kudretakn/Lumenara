@@ -15,12 +15,13 @@ import org.junit.Assert.*
 import org.junit.Test
 
 class ArtworkGridQueryTest {
-    @Test fun playbackWritesDoNotRerunOrdinaryGridButUpdateMarkedShelves() = runBlocking {
+    @Test fun playbackWritesDoNotRerunOrdinaryGridButUpdateMarkedShelves(): Unit = runBlocking {
         val queries = AtomicInteger()
         val context = InstrumentationRegistry.getInstrumentation().targetContext
         val db = Room.inMemoryDatabaseBuilder(context, LibraryDb::class.java)
             .setQueryCallback({ sql, _ ->
-                if (sql.startsWith("SELECT i.* FROM items i") && !sql.contains("marks")) queries.incrementAndGet()
+                if ((sql.startsWith("SELECT i.* FROM wp23_active_items i") ||
+                    sql.startsWith("SELECT i.* FROM (SELECT i.*,i.catalogOrder AS rowid FROM items i INDEXED BY ")) && !sql.contains("marks")) queries.incrementAndGet()
             }, Executor { it.run() }).build()
         val jobs = mutableListOf<Job>()
         try {
@@ -56,7 +57,7 @@ class ArtworkGridQueryTest {
         }
     }
 
-    @Test fun visibleMarksUsePrimaryKeyAndExcludeOffscreenRows() = runBlocking {
+    @Test fun visibleMarksUsePrimaryKeyAndExcludeOffscreenRows(): Unit = runBlocking {
         val captured = AtomicReference<Pair<String, List<Any?>>>()
         val context = InstrumentationRegistry.getInstrumentation().targetContext
         val db = Room.inMemoryDatabaseBuilder(context, LibraryDb::class.java)

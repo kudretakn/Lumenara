@@ -124,9 +124,9 @@ internal class CatalogReader(
     private val liveFavoriteEpoch = java.util.concurrent.atomic.AtomicLong()
     private fun liveWindowEpoch(shelf: String): Long =
         if (shelf == "favorite") liveFavoriteEpoch.get() else liveOrderEpoch.get()
-    private val liveInvalidation = object : InvalidationTracker.Observer("items", "marks", "catalog_derived_state") {
+    private val liveInvalidation = object : InvalidationTracker.Observer("items", "marks", "catalog_derived_state", "catalog_heads") {
         override fun onInvalidated(tables: Set<String>) {
-            if ("items" in tables || "catalog_derived_state" in tables) liveOrderEpoch.incrementAndGet()
+            if ("items" in tables || "catalog_derived_state" in tables || "catalog_heads" in tables) liveOrderEpoch.incrementAndGet()
             liveFavoriteEpoch.incrementAndGet()
         }
     }

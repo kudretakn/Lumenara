@@ -87,6 +87,7 @@ data class VersionAssignment(
     val versionRank: Int,
     val cleanTitle: String = displayTitle.displayTitle(),
     val sortKey: String = searchable(cleanTitle),
+    val catalogGeneration: Long = 0,
 )
 
 fun List<Item>.versionAssignments(): List<VersionAssignment> = keyedVersionGroups().flatMap { (key, rows) ->

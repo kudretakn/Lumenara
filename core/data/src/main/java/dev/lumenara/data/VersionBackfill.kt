@@ -35,12 +35,12 @@ interface VersionBackfillDao {
     @Upsert suspend fun save(state: VersionBackfillState)
     @Upsert suspend fun save(rows: List<VersionBackfillRow>)
 
-    @Query("""SELECT id,source,title,kind,search,year,category FROM items
-        WHERE id>:cursor ORDER BY id LIMIT :limit""")
+    @Query("""SELECT id,source,title,kind,search,year,category FROM wp23_active_items
+        WHERE catalogGeneration=0 AND id>:cursor ORDER BY id LIMIT :limit""")
     suspend fun candidates(cursor: String, limit: Int): List<VersionCandidate>
-    @Query("SELECT * FROM version_backfill_rows WHERE id>:cursor ORDER BY id LIMIT :limit")
+    @Query("SELECT * FROM version_backfill_rows WHERE id>:cursor AND NOT EXISTS(SELECT 1 FROM catalog_heads h WHERE h.source=version_backfill_rows.source AND h.generation!=0) ORDER BY id LIMIT :limit")
     suspend fun rows(cursor: String, limit: Int): List<VersionBackfillRow>
-    @Query("""SELECT id,source,title,kind,search,year,category FROM items INDEXED BY index_items_source_id
+    @Query("""SELECT id,source,title,kind,search,year,category FROM wp23_active_items
         WHERE source=:source AND id>:cursor AND (:generation<0 OR generation=:generation)
         ORDER BY id LIMIT :limit""")
     suspend fun sourceCandidates(source: String, generation: Long, cursor: String, limit: Int): List<VersionCandidate>
@@ -66,7 +66,7 @@ interface VersionBackfillDao {
     suspend fun clean(limit: Int): Int
     @Query("DELETE FROM version_backfill_rows WHERE source=:source")
     suspend fun discardSource(source: String)
-    @Query("""SELECT EXISTS(SELECT 1 FROM version_backfill_state WHERE id=1
+    @Query("""SELECT EXISTS(SELECT 1 FROM version_backfill_state WHERE id=1 AND NOT EXISTS(SELECT 1 FROM wp23_active_items i WHERE i.id=:id AND i.catalogGeneration!=0)
         AND (phase IN ('normalize','resolve') OR (phase='apply' AND :id>cursor)))""")
     suspend fun pending(id: String): Boolean
 }

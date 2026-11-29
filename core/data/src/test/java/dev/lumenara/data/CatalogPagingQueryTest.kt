@@ -10,7 +10,10 @@ class CatalogPagingQueryTest {
         for (kind in listOf("MOVIE", "SERIES")) for (category in listOf("", "Films")) {
             val filter = CatalogFilter(source = "provider", kind = kind, category = category, minRating = 0.0)
             val prepared = checkNotNull(preparedBrowseCountQuery(filter))
-            assertTrue(prepared.sql.contains(if (category.isEmpty()) "FROM catalog_stats" else "FROM category_counts"))
+            val totals = if (category.isEmpty()) "catalog_stats" else "category_counts"
+            assertTrue(prepared.sql.contains("THEN (SELECT COALESCE(SUM(count),0) FROM $totals WHERE kind=? AND source=?"))
+            assertTrue(prepared.sql.contains("LEFT JOIN wp23_active_derived d ON d.source=s.id"))
+            assertTrue(prepared.sql.contains("NOT EXISTS(SELECT 1 FROM wp23_active_items i WHERE"))
             assertTrue(prepared.sql.contains("CAST(i.rating AS REAL)<0"))
             assertTrue(prepared.sql.contains("phase IN ('normalize','resolve','apply')"))
             assertTrue(prepared.sql.contains("d.phase!='done'"))
@@ -28,15 +31,16 @@ class CatalogPagingQueryTest {
         val hidden = listOf("Adult", "' OR 1=1 --")
         val filter = CatalogFilter(source = "provider", kind = "MOVIE", hidden = hidden, minRating = 0.0)
         val query = checkNotNull(preparedBrowseCountQuery(filter))
+        assertTrue(query.sql.contains("NOT EXISTS(SELECT 1 FROM wp23_active_categories WHERE kind=? AND source=? AND"))
         assertTrue(query.sql.contains("isAdult=1 AND category NOT IN (?, ?)"))
         assertTrue(query.sql.contains("isAdult=0 AND category IN (?, ?)"))
-        assertTrue(query.sql.contains("FROM catalog_stats WHERE kind=? AND source=? AND showAdult=?"))
+        assertTrue(query.sql.contains("THEN (SELECT COALESCE(SUM(count),0) FROM catalog_stats WHERE kind=? AND source=? AND showAdult=?"))
         assertFalse(query.sql.contains(hidden[1]))
         // Guard bindings precede the total and then the unchanged reference count.
         val guardArgs = listOf("provider", "provider", "MOVIE") + hidden + listOf("MOVIE", "provider") + hidden + hidden
         assertEquals(guardArgs + listOf("MOVIE", "provider", 0L) + arguments(browseCountQuery(filter)), arguments(query))
         val category = checkNotNull(preparedBrowseCountQuery(filter.copy(category = "Films")))
-        assertTrue(category.sql.contains("FROM category_counts WHERE kind=? AND source=? AND category=? AND category NOT IN (?, ?)"))
+        assertTrue(category.sql.contains("THEN (SELECT COALESCE(SUM(count),0) FROM category_counts WHERE kind=? AND source=? AND category=? AND category NOT IN (?, ?)"))
         assertFalse(category.sql.contains("isAdult=1"))
     }
 
@@ -51,7 +55,7 @@ class CatalogPagingQueryTest {
         }
     }
 
-    @Test fun pendingGridsUseOriginalTitleIndexesAndKeepVersionAndShelfPolicy() {
+    @Test fun pendingGridsUseActiveGenerationTitleOrderAndKeepVersionAndShelfPolicy() {
         for (source in listOf("", "provider")) for (category in listOf("", "Films")) {
             val filter = CatalogFilter(source = source, kind = "MOVIE", category = category,
                 hidden = listOf("XXX"), derived = false)
@@ -79,8 +83,8 @@ class CatalogPagingQueryTest {
         assertTrue(liveIndexQuery(filter, "anchor").sql.contains("i.rowid<t.rowid"))
         assertTrue(liveChannelOrderQuery(filter).sql.contains("ORDER BY i.rowid"))
         val count = liveCountQuery(filter)
-        assertTrue(count.sql.contains("FROM items i"))
-        assertFalse(count.sql.contains("category_counts"))
+        assertTrue(count.sql.contains("FROM wp23_active_items i"))
+        assertFalse(count.sql.contains("wp23_active_categories"))
     }
 
     private fun arguments(query: SupportSQLiteQuery): List<Any?> {
@@ -97,7 +101,7 @@ class CatalogPagingQueryTest {
         return values
     }
 
-    @Test fun offsetAndLimitAreBoundAndFirstPageUsesExistingStreamingIndex() {
+    @Test fun offsetAndLimitAreBoundAndFirstPageUsesTheActiveGeneration() {
         val filter = CatalogFilter(source = "provider", kind = "MOVIE", category = "Films")
         val first = browseQuery(filter, 80)
         val distant = browseQuery(filter, 400, 8_000)

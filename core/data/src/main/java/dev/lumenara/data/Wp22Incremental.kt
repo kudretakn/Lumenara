@@ -26,7 +26,7 @@ data class Wp22Input(@PrimaryKey val id: String, val source: String, val kind: S
 }
 
 @Entity(tableName = "wp22_dirty", indices = [Index("source")], foreignKeys = [ForeignKey(
-    entity = Item::class, parentColumns = ["id"], childColumns = ["id"], onDelete = ForeignKey.CASCADE)])
+    entity = Wp23ContentIdentity::class, parentColumns = ["id"], childColumns = ["id"], onDelete = ForeignKey.CASCADE)])
 data class Wp22Dirty(@PrimaryKey val id: String, val source: String)
 
 @Dao
@@ -38,14 +38,14 @@ interface Wp22Dao {
     @Query("DELETE FROM wp22_inputs WHERE id=:id") fun wp22DeleteInput(id: String)
     @Query("SELECT * FROM wp22_inputs WHERE source=:source AND id>:cursor ORDER BY id LIMIT 250")
     fun wp22Inputs(source: String, cursor: String): List<Wp22Input>
-    @Query("""SELECT id,source,title,kind,search,year,category FROM items
+    @Query("""SELECT id,source,title,kind,search,year,category FROM wp23_active_items
         WHERE source=:source AND id>:cursor AND kind IN ('LIVE','MOVIE','SERIES')
         AND (:generation<0 OR generation=:generation OR kind NOT IN ('MOVIE','SERIES')) ORDER BY id LIMIT 250""")
     fun wp22Candidates(source: String, cursor: String, generation: Long): List<VersionCandidate>
     @Query("""SELECT i.id,i.source,i.title,i.kind,i.search,i.year,i.category FROM wp22_dirty d
-        JOIN items i ON i.id=d.id WHERE d.source=:source ORDER BY d.id LIMIT 250""")
+        JOIN wp23_active_items i ON i.id=d.id WHERE d.source=:source ORDER BY d.id LIMIT 250""")
     fun wp22DirtyCandidates(source: String): List<VersionCandidate>
-    @Query("INSERT OR IGNORE INTO wp22_dirty SELECT id,source FROM items WHERE id=:id") fun wp22Dirty(id: String)
+    @Query("INSERT OR IGNORE INTO wp22_dirty SELECT id,source FROM wp23_active_items WHERE id=:id") fun wp22Dirty(id: String)
     @Query("DELETE FROM wp22_dirty WHERE id=:id") fun wp22Clean(id: String)
     @Query("DELETE FROM wp22_dirty WHERE source=:source") fun wp22CleanSource(source: String)
     @Query("SELECT EXISTS(SELECT 1 FROM wp22_dirty WHERE source=:source)") fun wp22HasDirty(source: String): Boolean
@@ -59,7 +59,7 @@ interface Wp22Dao {
     @Query("UPDATE wp22_inputs SET resolvedKey=:key WHERE id=:id") fun wp22Resolve(id: String, key: String)
     @Query("SELECT * FROM wp22_inputs WHERE resolvedKey=:key ORDER BY audio,id")
     fun wp22Group(key: String): List<Wp22Input>
-    @Query("""SELECT EXISTS(SELECT 1 FROM items WHERE id=:id AND
+    @Query("""SELECT EXISTS(SELECT 1 FROM wp23_active_items WHERE id=:id AND
         (:generation<0 OR generation=:generation OR kind NOT IN ('MOVIE','SERIES')))""")
     fun wp22Eligible(id: String, generation: Long): Boolean
 }
@@ -73,7 +73,8 @@ internal fun wp22Normalize(row: VersionCandidate): Wp22Input {
         when (name?.version) { AudioVersion.DUBBED -> 0; AudioVersion.SUBTITLED -> 2; else -> 1 })
 }
 
-/** One import transaction owns cache, output and publication. A crash rolls back all three.
+/** One database transaction owns this computation. WP23 imports run it in the private
+ * staging database; the live snapshot is published only after its bounded load completes.
  * An unchanged digest visits only the durable metadata queue, never the catalog input table.
  */
 class Wp22Incremental(private val db: LibraryDb) {

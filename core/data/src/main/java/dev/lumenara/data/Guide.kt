@@ -65,7 +65,7 @@ data class GuideName(val feed: String, val channel: String, val name: String)
     foreignKeys =
         [
             ForeignKey(
-                entity = Item::class,
+                entity = Wp23ContentIdentity::class,
                 parentColumns = ["id"],
                 childColumns = ["item"],
                 onDelete = ForeignKey.CASCADE,
@@ -85,24 +85,24 @@ const val GUIDE_PAGE_SQL = """SELECT * FROM programmes INDEXED BY index_programm
 
 @Dao
 interface GuideDao {
-    @Query("""SELECT id,title,tvgId,search,source,category FROM items
+    @Query("""SELECT id,title,tvgId,search,source,category FROM wp23_active_items
         WHERE id IN (:ids) AND kind='LIVE' AND (:source='' OR source=:source)""")
     fun cardChannels(source: String, ids: List<String>): Flow<List<GuideChannel>>
 
-    @RawQuery(observedEntities = [Item::class, Feed::class, Slot::class, GuideName::class, Mapping::class])
+    @RawQuery(observedEntities = [Wp23CatalogHead::class, Item::class, Feed::class, Slot::class, GuideName::class, Mapping::class])
     fun cardTargets(query: androidx.sqlite.db.SupportSQLiteQuery): Flow<List<CardGuideTarget>>
 
-    @Query("SELECT id,title,tvgId,search,source,category FROM items WHERE kind='LIVE' AND category NOT IN (:hidden) AND (:source='' OR source=:source)")
+    @Query("SELECT id,title,tvgId,search,source,category FROM wp23_active_items WHERE kind='LIVE' AND category NOT IN (:hidden) AND (:source='' OR source=:source)")
     fun searchChannels(source: String, hidden: List<String> = emptyList()): Flow<List<GuideChannel>>
 
-    @RawQuery(observedEntities = [Slot::class])
+    @RawQuery(observedEntities = [Wp23CatalogHead::class, Slot::class])
     fun searchHits(query: androidx.sqlite.db.SupportSQLiteQuery): Flow<List<ProgramHit>>
 
     @Query("""SELECT p.* FROM programmes p JOIN feeds f ON p.feed=f.id
         WHERE (:source='' OR f.source=:source) AND p.start<=:now AND p.end>:now""")
     fun airingSlots(source: String, now: Long): Flow<List<Slot>>
 
-    @Query("""SELECT m.* FROM mappings m JOIN items i ON m.item=i.id
+    @Query("""SELECT m.* FROM mappings m JOIN wp23_active_items i ON m.item=i.id
         WHERE (:source='' OR i.source=:source)""")
     fun sourceMappings(source: String): Flow<List<Mapping>>
 

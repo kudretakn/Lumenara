@@ -8,8 +8,8 @@ import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.flow.Flow
 
 /** Numeric document IDs avoid repeating the long content ID in every posting. */
-@Entity(tableName = "wp19_search_documents", indices = [Index(value = ["itemId"], unique = true)],
-    foreignKeys = [ForeignKey(entity = Item::class, parentColumns = ["id"], childColumns = ["itemId"],
+@Entity(tableName = "wp19_search_documents", indices = [Index(value = ["itemId", "search"], unique = true)],
+    foreignKeys = [ForeignKey(entity = Wp23ContentIdentity::class, parentColumns = ["id"], childColumns = ["itemId"],
         onDelete = ForeignKey.CASCADE)])
 data class Wp19SearchDocument(@PrimaryKey(autoGenerate = true) val documentId: Long = 0,
     val itemId: String, val search: String)
@@ -44,12 +44,12 @@ internal fun wp19ProbeGrams(query: String): List<Long> {
 /** Inherited by LibraryDao: every search-text writer and its postings share one transaction. */
 @Dao
 interface Wp19SearchDao {
-    @Query("SELECT * FROM wp19_search_documents WHERE itemId=:id")
+    @Query("SELECT d.* FROM wp19_search_documents d JOIN wp23_active_items i ON i.id=d.itemId AND i.search=d.search WHERE i.id=:id")
     fun wp19Document(id: String): Wp19SearchDocument?
     @Insert fun wp19InsertDocument(row: Wp19SearchDocument): Long
     @Query("DELETE FROM wp19_search_documents WHERE itemId=:id") fun wp19DeleteDocument(id: String)
     @Insert fun wp19InsertGrams(rows: List<Wp19SearchGram>)
-    @Query("SELECT search FROM items WHERE id=:id") fun wp19SearchText(id: String): String?
+    @Query("SELECT search FROM wp23_active_items WHERE id=:id") fun wp19SearchText(id: String): String?
     @Query("SELECT * FROM wp19_search_state WHERE id=1") fun wp19State(): Wp19SearchState?
     @Upsert fun wp19SaveState(state: Wp19SearchState)
     @Query("SELECT EXISTS(SELECT 1 FROM wp19_search_state WHERE id=1 AND done=1)")
@@ -58,11 +58,11 @@ interface Wp19SearchDao {
     // not sort tens of thousands of candidate primary-key lookups for their first page.
     @Query("SELECT COUNT(*) FROM (SELECT documentId FROM wp19_search_grams WHERE gram=:gram LIMIT 513)")
     suspend fun wp19ProbeSize(gram: Long): Int
-    @Query("SELECT id,search FROM items WHERE id>:cursor ORDER BY id LIMIT :limit")
+    @Query("SELECT id,search FROM wp23_active_items WHERE id>:cursor ORDER BY id LIMIT :limit")
     fun wp19Seeds(cursor: String, limit: Int): List<Wp19SearchSeed>
 
-    @Query("""SELECT NOT EXISTS(SELECT 1 FROM items i LEFT JOIN wp19_search_documents d
-        ON d.itemId=i.id WHERE d.itemId IS NULL)""")
+    @Query("""SELECT NOT EXISTS(SELECT 1 FROM wp23_active_items i LEFT JOIN wp19_search_documents d
+        ON d.itemId=i.id AND d.search=i.search WHERE d.itemId IS NULL)""")
     fun wp19AllIndexed(): Boolean
 
     /** Fresh imports have already indexed every row; do not wait for an upgrade cursor. */
@@ -73,7 +73,6 @@ interface Wp19SearchDao {
     // Caller owns a Room transaction. Unchanged refreshes do not rewrite postings.
     fun wp19Index(id: String, search: String) {
         if (wp19Document(id)?.search == search) return
-        wp19DeleteDocument(id)
         val document = wp19InsertDocument(Wp19SearchDocument(itemId = id, search = search))
         wp19InsertGrams(wp19Grams(search).map { Wp19SearchGram(it, document) })
     }

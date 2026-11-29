@@ -18,7 +18,7 @@ data class Wp22ProjectionState(@PrimaryKey val id: Int = 1, val version: Int = 1
 
 data class Wp22EpisodeSeed(val id: String, val title: String, val category: String)
 data class Wp22EpisodeAssignment(val id: String, val episodeSeason: Int, val episodeNumber: Int,
-    val episodeSeries: String, val episodeTitle: String, val episodeVersion: Int = 1)
+    val episodeSeries: String, val episodeTitle: String, val episodeVersion: Int = 1, val catalogGeneration: Long = 0)
 
 internal fun wp22EpisodeAssignment(id: String, title: String, category: String): Wp22EpisodeAssignment {
     val name = episodeName(title, category)
@@ -36,13 +36,16 @@ fun Item.wp22EpisodeName(): EpisodeName = if (episodeVersion == 1)
     EpisodeName(episodeSeries, episodeSeason, episodeNumber, episodeTitle) else episodeName(title, category)
 
 @Dao
-interface Wp22SeriesDao {
+interface Wp22SeriesDao : Wp23GenerationDao {
     @Query("SELECT * FROM wp22_projection_state WHERE id=1") fun wp22ProjectionState(): Wp22ProjectionState?
     @Upsert fun wp22ProjectionState(state: Wp22ProjectionState)
-    @Query("""SELECT id,title,category FROM items WHERE id>:cursor AND kind='EPISODE'
+    @Query("""SELECT id,title,category FROM wp23_active_items WHERE id>:cursor AND kind='EPISODE'
         AND episodeVersion!=1 ORDER BY id LIMIT :limit""")
     suspend fun wp22EpisodeSeeds(cursor: String, limit: Int): List<Wp22EpisodeSeed>
-    @androidx.room.Update(entity = Item::class) suspend fun wp22Project(rows: List<Wp22EpisodeAssignment>)
+    @androidx.room.Update(entity = Item::class) suspend fun wp23Rawwp22Project(rows: List<Wp22EpisodeAssignment>)
+    @Transaction suspend fun wp22Project(rows: List<Wp22EpisodeAssignment>) {
+        wp23Rawwp22Project(rows.map { it.copy(catalogGeneration = wp23GenerationForId(it.id)) })
+    }
 }
 
 /** Additive upgrade: bounded work/cursor commits together; old rows keep the WP14 fallback. */

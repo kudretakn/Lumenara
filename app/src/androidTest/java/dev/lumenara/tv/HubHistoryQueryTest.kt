@@ -17,14 +17,14 @@ class HubHistoryQueryTest {
                      parent: String = "", source: String = "a") =
         Item(id, source, id, category, kind, "", "", id, 0, "", parent = parent)
 
-    @Test fun historyQueriesOnlyProbeItemsByPrimaryKeyOrParent() = runBlocking {
+    @Test fun historyQueriesOnlyProbeItemsByLogicalIdOrParent(): Unit = runBlocking {
         val context = InstrumentationRegistry.getInstrumentation().targetContext
         val captured = AtomicReference<Pair<String, List<Any?>>>()
         val db = Room.inMemoryDatabaseBuilder(context, LibraryDb::class.java)
             .setQueryCallback({ sql, args ->
                 if (sql.trimStart().startsWith("WITH history AS") ||
                     sql.trimStart().startsWith("WITH watched AS") ||
-                    sql.contains("SELECT * FROM items INDEXED BY sqlite_autoindex_items_1"))
+                    sql.contains("SELECT * FROM wp23_active_items WHERE id IN"))
                     captured.set(sql to args.toList())
             }, Executor { it.run() }).build()
         try {
@@ -48,7 +48,7 @@ class HubHistoryQueryTest {
                 // table/alias, even on Android 9's pre-materialization-hint SQLite planner.
                 assertFalse(result, Regex("\\bSCAN (?:TABLE )?(?:items|ep|i)(?:\\s|$)")
                     .containsMatchIn(result))
-                assertTrue(result, result.contains("sqlite_autoindex_items_1"))
+                assertTrue(result, result.contains("index_items_id_catalogGeneration"))
                 return result
             }
             for (source in listOf("", "a")) for (hidden in listOf(emptyList(), listOf("XXX"))) {
@@ -63,7 +63,7 @@ class HubHistoryQueryTest {
         } finally { db.close() }
     }
 
-    @Test fun historyKeepsBestResumableVersionAndOrdersByLatestSiblingActivity() = runBlocking {
+    @Test fun historyKeepsBestResumableVersionAndOrdersByLatestSiblingActivity(): Unit = runBlocking {
         val context = InstrumentationRegistry.getInstrumentation().targetContext
         val db = Room.inMemoryDatabaseBuilder(context, LibraryDb::class.java).build()
         try {
@@ -84,7 +84,7 @@ class HubHistoryQueryTest {
         } finally { db.close() }
     }
 
-    @Test fun historyVisibilityMatchesCatalogVisibilityWithoutReadingUnwatchedCategories() = runBlocking {
+    @Test fun historyVisibilityMatchesCatalogVisibilityWithoutReadingUnwatchedCategories(): Unit = runBlocking {
         val context = InstrumentationRegistry.getInstrumentation().targetContext
         val db = Room.inMemoryDatabaseBuilder(context, LibraryDb::class.java).build()
         try {

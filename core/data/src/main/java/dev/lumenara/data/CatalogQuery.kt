@@ -60,7 +60,7 @@ internal fun representativePredicate(
     if (!filtered) return CatalogPredicate("(i.isRepresentative=1 OR $legacy)")
     val candidate = eligible("v")
     return CatalogPredicate("""(i.isRepresentative=1 OR $legacy OR (i.versionKey!='' AND NOT EXISTS(
-        SELECT 1 FROM items v INDEXED BY index_items_versionKey
+        SELECT 1 FROM wp23_active_items v
         WHERE v.versionKey=i.versionKey AND v.versionRank<i.versionRank
         AND NOT ${pendingVersionPredicate("v")}
         ${if (sameCategory) "AND v.category=i.category" else ""} AND ${candidate.sql})))""", candidate.args)
@@ -68,7 +68,7 @@ internal fun representativePredicate(
 
 // A single primary-key state probe; unfinished legacy keys must never hide another card.
 private fun pendingVersionPredicate(alias: String): String = """EXISTS(
-    SELECT 1 FROM version_backfill_state b WHERE b.id=1
+    SELECT 1 FROM version_backfill_state b WHERE b.id=1 AND $alias.catalogGeneration=0
     AND (b.phase IN ('normalize','resolve') OR (b.phase='apply' AND $alias.id>b.cursor)))"""
 
 private fun browseStatement(filter: CatalogFilter, ordered: Boolean = true, includeSort: Boolean = false,
@@ -99,21 +99,20 @@ private fun browseStatement(filter: CatalogFilter, ordered: Boolean = true, incl
         "popular" -> "CAST(i.rating AS REAL) DESC,"
         else -> ""
     }
-    // With source=? and a filtered representative OR, older SQLite versions can prefer the
-    // source/category index then sort every category. Pin the streaming index for title grids.
-    val candidateIndex = if (filter.searchGram == null) "" else "INDEXED BY sqlite_autoindex_items_1"
-    val index = if (filter.searchGram != null) candidateIndex // probe candidate primary keys, never a kind scan
-        else if (filter.shelf == "recent") "NOT INDEXED" // reverse rowid scan stops at LIMIT
-        else if (order.isEmpty() && filter.kind.isNotEmpty()) "INDEXED BY " + when {
-        filter.source.isNotEmpty() && filter.category.isNotEmpty() -> "index_items_source_kind_category_sortKey_id"
-        filter.category.isNotEmpty() -> "index_items_kind_category_sortKey_id"
-        // Pending legacy rows can have isRepresentative=0, so that column is no longer
-        // an equality constraint. Keep title order streaming throughout the backfill.
-        filter.source.isNotEmpty() -> "index_items_source_kind_sortKey_id"
-        else -> "index_items_kind_sortKey_id"
-    } else ""
-    val orderIndex = if (filter.derived) index else index
-        .replace("source_kind_sortKey_id", "kind_title").replace("sortKey_id", "title")
+    val candidateTable = wp23Items(if (filter.searchGram == null) "" else "index_items_id_catalogGeneration")
+    val index = when {
+        filter.searchGram != null -> "index_items_id_catalogGeneration"
+        filter.shelf == "recent" -> if (filter.source.isEmpty()) "index_items_catalogOrder" else "index_items_source_catalogOrder"
+        order.isEmpty() && filter.kind.isNotEmpty() -> when {
+            filter.source.isNotEmpty() && filter.category.isNotEmpty() -> "index_items_source_kind_category_sortKey_id"
+            filter.category.isNotEmpty() -> "index_items_kind_category_sortKey_id"
+            filter.source.isNotEmpty() -> "index_items_source_kind_sortKey_id"
+            else -> "index_items_kind_sortKey_id"
+        }
+        else -> ""
+    }
+    val table = wp23Items(if (filter.derived) index else index
+        .replace("source_kind_sortKey_id", "kind_title").replace("sortKey_id", "title"))
     val args = eligible.args + representative.args
     fun projection(row: String) = projectionOnly ?: if (!includeSort) "i.*" else "i.*," + when (filter.shelf) {
         "resume" -> "m.updated"
@@ -124,15 +123,15 @@ private fun browseStatement(filter: CatalogFilter, ordered: Boolean = true, incl
     if (dedupLive && filter.kind.isEmpty()) {
         // Mixed search: group only the LIVE branch. Movie/series rows never enter a GROUP BY.
         return CatalogPredicate("""SELECT ${projection("i.catalogRow")} FROM (
-            SELECT i.*,i.rowid AS catalogRow FROM items i $candidateIndex
+            SELECT i.*,i.rowid AS catalogRow FROM $candidateTable i
             WHERE ${eligible.sql} AND ${representative.sql} AND i.kind!='LIVE'
             UNION ALL
-            SELECT i.*,i.rowid AS catalogRow FROM items i $candidateIndex
+            SELECT i.*,i.rowid AS catalogRow FROM $candidateTable i
             WHERE ${eligible.sql} AND ${representative.sql} AND i.kind='LIVE' $grouping
             ) i ${if (ordered) "ORDER BY ${order.replace("i.rowid", "i.catalogRow")}i.$sort,i.id" else ""}""",
             args + args)
     }
-    return CatalogPredicate("""SELECT ${projection("i.rowid")} FROM items i $orderIndex
+    return CatalogPredicate("""SELECT ${projection("i.rowid")} FROM $table i
         ${if (filter.shelf == "resume") "LEFT JOIN marks m ON m.id=i.id" else ""}
         WHERE ${eligible.sql} AND ${representative.sql} $grouping
         ${if (ordered) "ORDER BY ${order}i.$sort,i.id" else ""}""", args)
@@ -163,7 +162,7 @@ internal fun preparedBrowseCountQuery(filter: CatalogFilter): SimpleSQLiteQuery?
 
     val args = mutableListOf<Any>()
     val guards = mutableListOf("""NOT EXISTS(SELECT 1 FROM sources s
-        LEFT JOIN catalog_derived_state d ON d.source=s.id
+        LEFT JOIN wp23_active_derived d ON d.source=s.id
         WHERE (d.source IS NULL OR d.phase!='done')${if (filter.source.isNotEmpty()) " AND s.id=?" else ""})""",
         """NOT EXISTS(SELECT 1 FROM version_backfill_state
         WHERE id=1 AND phase IN ('normalize','resolve','apply'))""")
@@ -173,7 +172,7 @@ internal fun preparedBrowseCountQuery(filter: CatalogFilter): SimpleSQLiteQuery?
     // it avoids all sibling probes in the common nonnegative catalog.
     if (filter.minRating != null) {
         val eligible = filter.copy(minRating = null).predicate("i")
-        guards += "NOT EXISTS(SELECT 1 FROM items i WHERE ${eligible.sql} AND CAST(i.rating AS REAL)<0)"
+        guards += "NOT EXISTS(SELECT 1 FROM wp23_active_items i WHERE ${eligible.sql} AND CAST(i.rating AS REAL)<0)"
         args.addAll(eligible.args)
     }
 
@@ -194,7 +193,7 @@ internal fun preparedBrowseCountQuery(filter: CatalogFilter): SimpleSQLiteQuery?
             // categories. Compare the requested hidden set to the stored adult policy.
             val scope = parts.joinToString(" AND ")
             val hidden = filter.hidden.joinToString { "?" }
-            guards += """NOT EXISTS(SELECT 1 FROM category_counts WHERE $scope AND
+            guards += """NOT EXISTS(SELECT 1 FROM wp23_active_categories WHERE $scope AND
                 ((isAdult=1 AND category NOT IN ($hidden)) OR (isAdult=0 AND category IN ($hidden))))"""
             args.addAll(totalArgs)
             args.addAll(filter.hidden)
@@ -232,7 +231,7 @@ internal fun browseIndexQuery(filter: CatalogFilter, id: String): SimpleSQLiteQu
 internal fun fallbackCategoryCountsQuery(filter: CatalogFilter): SimpleSQLiteQuery {
     val base = filter.predicate("i")
     val representative = representativePredicate({ filter.predicate(it) }, true, sameCategory = true)
-    return SimpleSQLiteQuery("""SELECT i.kind,i.category,COUNT(*) AS count,'' AS searchKey FROM items i
+    return SimpleSQLiteQuery("""SELECT i.kind,i.category,COUNT(*) AS count,'' AS searchKey FROM wp23_active_items i
         WHERE i.kind IN ('LIVE','MOVIE','SERIES') AND ${base.sql} AND ${representative.sql}
         GROUP BY i.kind,i.category""",
         (base.args + representative.args).toTypedArray())
@@ -242,7 +241,7 @@ internal fun fallbackHubTotalsQuery(source: String, hidden: List<String>): Simpl
     val filter = CatalogFilter(source = source, hidden = hidden)
     val base = filter.predicate("i")
     val representative = representativePredicate({ filter.predicate(it) }, filter.filtersVersions)
-    return SimpleSQLiteQuery("""SELECT i.kind,COUNT(*) AS count FROM items i
+    return SimpleSQLiteQuery("""SELECT i.kind,COUNT(*) AS count FROM wp23_active_items i
         WHERE i.kind IN ('LIVE','MOVIE','SERIES') AND ${base.sql} AND ${representative.sql}
         GROUP BY i.kind ORDER BY i.kind""", (base.args + representative.args).toTypedArray())
 }
@@ -257,7 +256,7 @@ internal fun categoryCountsQuery(filter: CatalogFilter, categoriesOnly: Boolean 
         args.addAll(filter.hidden)
     }
     val select = if (categoriesOnly) "category" else "category,SUM(count) AS count,MIN(searchKey) AS searchKey"
-    return SimpleSQLiteQuery("SELECT $select FROM category_counts WHERE ${parts.joinToString(" AND ")} " +
+    return SimpleSQLiteQuery("SELECT $select FROM wp23_active_categories WHERE ${parts.joinToString(" AND ")} " +
         "GROUP BY category ORDER BY MIN(sortOrder),category", args.toTypedArray())
 }
 
@@ -269,14 +268,14 @@ internal fun sourceCategoryCountsQuery(source: String, hidden: List<String>): Si
         parts += "category NOT IN (${hidden.joinToString { "?" }})"
         args.addAll(hidden)
     }
-    return SimpleSQLiteQuery("SELECT kind,category,SUM(count) AS count,MIN(searchKey) AS searchKey FROM category_counts WHERE " +
+    return SimpleSQLiteQuery("SELECT kind,category,SUM(count) AS count,MIN(searchKey) AS searchKey FROM wp23_active_categories WHERE " +
         parts.joinToString(" AND ") + " GROUP BY kind,category ORDER BY kind,MIN(sortOrder),category", args.toTypedArray())
 }
 
 internal fun shelfCountQuery(filter: CatalogFilter): SimpleSQLiteQuery {
     val eligible = filter.predicate("i")
     val representative = representativePredicate({ filter.predicate(it) }, filter.filtersVersions)
-    return SimpleSQLiteQuery("SELECT COUNT(*) FROM items i WHERE ${eligible.sql} AND ${representative.sql}",
+    return SimpleSQLiteQuery("SELECT COUNT(*) FROM wp23_active_items i WHERE ${eligible.sql} AND ${representative.sql}",
         (eligible.args + representative.args).toTypedArray())
 }
 
@@ -292,8 +291,10 @@ internal fun shelfRowsQuery(
     }
     val base = eligible("i")
     val representative = representativePredicate(::eligible, true)
-    // Home's newest-row shelf can stop after six eligible cards in reverse rowid order.
-    val index = if (order == "i.rowid DESC") "NOT INDEXED" else ""
-    return SimpleSQLiteQuery("""SELECT i.* FROM items i $index WHERE ${base.sql} AND ${representative.sql}
+    // Home's newest-row shelf stops in the preserved insertion order, across snapshots.
+    val table = wp23Items(if (order == "i.rowid DESC") {
+        if (filter.source.isEmpty()) "index_items_catalogOrder" else "index_items_source_catalogOrder"
+    } else "")
+    return SimpleSQLiteQuery("""SELECT i.* FROM $table i WHERE ${base.sql} AND ${representative.sql}
         ORDER BY $order LIMIT ?""", (base.args + representative.args + limit).toTypedArray())
 }

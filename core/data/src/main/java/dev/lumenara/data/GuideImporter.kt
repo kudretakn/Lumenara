@@ -57,16 +57,20 @@ internal class GuideImporter(
             job.ensureActive()
             val now = System.currentTimeMillis()
             val changed = downloaded.importIfChanged {
-                db.withTransaction {
-                    downloaded.read { input, _ ->
-                        val buffered = input.buffered()
-                        buffered.mark(2)
-                        val gzip = buffered.read() == 0x1f && buffered.read() == 0x8b
-                        buffered.reset()
-                        val xml = if (gzip) bounded(java.util.zip.GZIPInputStream(buffered), 256L * 1024 * 1024)
-                            else buffered
-                        populateGuide(db, feed, xml, now) { job.ensureActive() }
+                Wp23GuideStage(context, source, feed).use { stage ->
+                    stage.prepare()
+                    stage.database.withTransaction {
+                        downloaded.read { input, _ ->
+                            val buffered = input.buffered()
+                            buffered.mark(2)
+                            val gzip = buffered.read() == 0x1f && buffered.read() == 0x8b
+                            buffered.reset()
+                            val xml = if (gzip) bounded(java.util.zip.GZIPInputStream(buffered), 256L * 1024 * 1024)
+                                else buffered
+                            populateGuide(stage.database, feed, xml, now) { job.ensureActive() }
+                        }
                     }
+                    stage.publish(db)
                 }
             }
             if (!changed) {

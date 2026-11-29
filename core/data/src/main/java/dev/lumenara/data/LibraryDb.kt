@@ -28,19 +28,20 @@ data class Source(
 
 @Entity(
     tableName = "items",
+    primaryKeys = ["catalogGeneration", "id"],
     foreignKeys =
         [
             ForeignKey(
-                entity = Source::class,
+                entity = Wp23ContentIdentity::class,
                 parentColumns = ["id"],
-                childColumns = ["source"],
+                childColumns = ["id"],
                 onDelete = ForeignKey.CASCADE,
             )
         ],
     // Schema 13 streams stored sortKey/id order for source/kind/category pages.
     // source/id bounds refresh/backfill batches; channel indexes serve direct number entry.
     // Keep legacy title indexes for bounded history probes and older migration paths.
-    indices = [Index("source", "kind", "category", "title"),
+    indices = [Index("source", "catalogOrder"), Index("catalogOrder"), Index("id", "catalogGeneration"), Index("source", "kind", "category", "title"),
         Index("kind", "category", "title"),
         Index("kind", "isRepresentative", "title"), Index("kind", "title"),
         Index("parent"), Index("parent", "episodeSeason", "episodeNumber", "id"), Index("versionKey"), Index("source", "kind", "sortKey", "id"),
@@ -48,7 +49,7 @@ data class Source(
         Index("source", "kind", "category", "sortKey", "id"), Index("kind", "category", "sortKey", "id")],
 )
 data class Item(
-    @PrimaryKey val id: String,
+    val id: String,
     val source: String,
     val title: String,
     val category: String,
@@ -90,6 +91,10 @@ data class Item(
     @ColumnInfo(defaultValue = "''") val episodeSeries: String = "",
     @ColumnInfo(defaultValue = "''") val episodeTitle: String = "",
     @ColumnInfo(defaultValue = "0") val episodeVersion: Int = 0,
+    // Snapshot ownership is separate from the existing refresh/prune generation stamp.
+    @ColumnInfo(defaultValue = "0") val catalogGeneration: Long = 0,
+    // Preserve legacy insertion order across snapshot copies (provider channels/recent shelf).
+    @ColumnInfo(defaultValue = "0") val catalogOrder: Long = 0,
 )
 
 @Entity(
@@ -97,7 +102,7 @@ data class Item(
     foreignKeys =
         [
             ForeignKey(
-                entity = Item::class,
+                entity = Wp23ContentIdentity::class,
                 parentColumns = ["id"],
                 childColumns = ["id"],
                 onDelete = ForeignKey.CASCADE,
@@ -119,7 +124,7 @@ data class Mark(
     foreignKeys =
         [
             ForeignKey(
-                entity = Item::class,
+                entity = Wp23ContentIdentity::class,
                 parentColumns = ["id"],
                 childColumns = ["id"],
                 onDelete = ForeignKey.CASCADE,
@@ -152,33 +157,33 @@ data class VersionCandidate(
 }
 
 @Dao
-interface LibraryDao : Wp19SearchDao, Wp22Dao, Wp22SeriesDao, S36HubSeriesDao {
+interface LibraryDao : Wp23GenerationDao, Wp19SearchDao, Wp22Dao, Wp22SeriesDao, S36HubSeriesDao {
     @Query("""SELECT NOT EXISTS(SELECT 1 FROM sources s
-        LEFT JOIN catalog_derived_state d ON d.source=s.id
+        LEFT JOIN wp23_active_derived d ON d.source=s.id
         WHERE (:source='' OR s.id=:source) AND (d.source IS NULL OR d.phase!='done'))""")
     fun catalogReady(source: String): Flow<Boolean>
 
-    @Query("SELECT DISTINCT category FROM items WHERE kind IN ('LIVE','MOVIE','SERIES') ORDER BY category")
+    @Query("SELECT DISTINCT category FROM wp23_active_items WHERE kind IN ('LIVE','MOVIE','SERIES') ORDER BY category")
     fun originalCategoryNames(): Flow<List<String>>
 
     fun visibleAdultCategoryNames(): Flow<List<String>> = withCatalog("") { ready ->
         if (ready) adultCategoryNames() else originalCategoryNames().map { it.filter(::isAdultCategory) }
     }.distinctUntilChanged()
 
-    @RawQuery(observedEntities = [Item::class, VersionBackfillState::class])
+    @RawQuery(observedEntities = [Wp23CatalogHead::class, Item::class, VersionBackfillState::class])
     fun originalCategoryCounts(query: SupportSQLiteQuery): Flow<List<KindCategoryCount>>
 
-    @RawQuery(observedEntities = [Item::class, VersionBackfillState::class])
+    @RawQuery(observedEntities = [Wp23CatalogHead::class, Item::class, VersionBackfillState::class])
     fun originalHubTotals(query: SupportSQLiteQuery): Flow<List<HubTotal>>
 
     fun fallbackHubTotals(source: String, hidden: List<String>): Flow<List<HubTotal>> =
         originalHubTotals(fallbackHubTotalsQuery(source, hidden))
 
     @Query("""SELECT id,source,title,category,kind,tvgId,year,parent,providerId,tvgName,tvgGroup,
-        CASE WHEN EXISTS(SELECT 1 FROM version_backfill_state b WHERE b.id=1 AND
-            (b.phase IN ('normalize','resolve') OR (b.phase='apply' AND items.id>b.cursor)))
+        CASE WHEN EXISTS(SELECT 1 FROM version_backfill_state b WHERE b.id=1 AND wp23_active_items.catalogGeneration=0 AND
+            (b.phase IN ('normalize','resolve') OR (b.phase='apply' AND wp23_active_items.id>b.cursor)))
             THEN id ELSE versionKey END AS versionKey, '' AS urlHash,
-        CASE WHEN :legacy=1 AND providerId='' THEN encryptedUrl ELSE '' END AS legacyUrl FROM items WHERE source=:source""")
+        CASE WHEN :legacy=1 AND providerId='' THEN encryptedUrl ELSE '' END AS legacyUrl FROM wp23_active_items WHERE source=:source""")
     suspend fun carryRows(source: String, legacy: Boolean = false): List<CarryRow>
 
     @Query("SELECT * FROM item_redirects")
@@ -203,81 +208,81 @@ interface LibraryDao : Wp19SearchDao, Wp22Dao, Wp22SeriesDao, S36HubSeriesDao {
     @Query("DELETE FROM collections WHERE id=:id") suspend fun deleteMember(id: String)
     @Query("DELETE FROM mappings WHERE item=:id") suspend fun deleteMapping(id: String)
 
-    @Query("""SELECT i.id FROM items i WHERE i.source=:source AND (
+    @Query("""SELECT i.id FROM wp23_active_items i WHERE i.source=:source AND (
         EXISTS(SELECT 1 FROM marks m WHERE m.id=i.id AND (m.favorite=1 OR m.listed=1 OR m.position>0 OR m.updated>0))
         OR EXISTS(SELECT 1 FROM collections c WHERE c.id=i.id)
         OR EXISTS(SELECT 1 FROM mappings m WHERE m.item=i.id))""")
     suspend fun carryProtectedIds(source: String): List<String>
 
-    @Query("UPDATE items SET generation=:generation WHERE id IN (:ids)")
+    @Query("UPDATE items SET generation=:generation WHERE catalogGeneration=COALESCE((SELECT generation FROM catalog_heads WHERE source=items.source),0) AND id IN (:ids)")
     suspend fun retainCarryRows(ids: List<String>, generation: Long)
 
     @Query("""UPDATE items SET generation=:generation,versionKey=id,isRepresentative=1,
-        displayTitle=title,displayYear=year,versionRank=0 WHERE id IN (:ids)""")
+        displayTitle=title,displayYear=year,versionRank=0 WHERE catalogGeneration=COALESCE((SELECT generation FROM catalog_heads WHERE source=items.source),0) AND id IN (:ids)""")
     suspend fun isolateCarryRows(ids: List<String>, generation: Long)
-    @RawQuery(observedEntities = [Item::class, VersionBackfillState::class])
+    @RawQuery(observedEntities = [Wp23CatalogHead::class, Item::class, VersionBackfillState::class])
     fun catalogRows(query: SupportSQLiteQuery): Flow<List<Item>>
 
-    @RawQuery(observedEntities = [Item::class, Mark::class, VersionBackfillState::class])
+    @RawQuery(observedEntities = [Wp23CatalogHead::class, Item::class, Mark::class, VersionBackfillState::class])
     fun markedCatalogRows(query: SupportSQLiteQuery): Flow<List<Item>>
 
-    @RawQuery(observedEntities = [Item::class, Member::class, VersionBackfillState::class])
+    @RawQuery(observedEntities = [Wp23CatalogHead::class, Item::class, Member::class, VersionBackfillState::class])
     fun memberCatalogRows(query: SupportSQLiteQuery): Flow<List<Item>>
 
-    @RawQuery(observedEntities = [Item::class, VersionBackfillState::class])
+    @RawQuery(observedEntities = [Wp23CatalogHead::class, Item::class, VersionBackfillState::class])
     fun catalogCount(query: SupportSQLiteQuery): Flow<Int>
 
-    @RawQuery(observedEntities = [Item::class, Mark::class, VersionBackfillState::class])
+    @RawQuery(observedEntities = [Wp23CatalogHead::class, Item::class, Mark::class, VersionBackfillState::class])
     fun markedCatalogCount(query: SupportSQLiteQuery): Flow<Int>
 
     // Item/state invalidations also refresh the semantic guards and the legacy fallback.
-    @RawQuery(observedEntities = [Item::class, VersionBackfillState::class, CategoryCount::class, CatalogStat::class,
+    @RawQuery(observedEntities = [Wp23CatalogHead::class, Item::class, VersionBackfillState::class, CategoryCount::class, CatalogStat::class,
         Source::class, CatalogDerivedState::class])
     fun preparedCatalogCount(query: SupportSQLiteQuery): Flow<Int>
 
-    @RawQuery(observedEntities = [Item::class, Mark::class, VersionBackfillState::class])
+    @RawQuery(observedEntities = [Wp23CatalogHead::class, Item::class, Mark::class, VersionBackfillState::class])
     fun catalogKinds(query: SupportSQLiteQuery): Flow<List<String>>
 
-    @RawQuery(observedEntities = [Item::class, Mark::class, VersionBackfillState::class])
+    @RawQuery(observedEntities = [Wp23CatalogHead::class, Item::class, Mark::class, VersionBackfillState::class])
     fun wp19SpanInvalidations(query: SupportSQLiteQuery): Flow<Int>
 
     @RawQuery fun wp19SpanCursor(query: SupportSQLiteQuery): android.database.Cursor
 
-    @RawQuery(observedEntities = [CategoryCount::class])
+    @RawQuery(observedEntities = [Wp23CatalogHead::class, CategoryCount::class])
     fun catalogCategoryCounts(query: SupportSQLiteQuery): Flow<List<LiveCategoryCount>>
 
-    @RawQuery(observedEntities = [Item::class, Feed::class, Slot::class, GuideName::class, Mapping::class])
+    @RawQuery(observedEntities = [Wp23CatalogHead::class, Item::class, Feed::class, Slot::class, GuideName::class, Mapping::class])
     fun liveNowRows(query: SupportSQLiteQuery): Flow<List<LiveNow>>
 
     fun liveNow(rows: List<Item>, now: Long): Flow<List<LiveNow>> = liveNowRows(liveNowQuery(rows, now))
 
-    @RawQuery(observedEntities = [CategoryCount::class])
+    @RawQuery(observedEntities = [Wp23CatalogHead::class, CategoryCount::class])
     fun catalogKindCategoryCounts(query: SupportSQLiteQuery): Flow<List<KindCategoryCount>>
 
-    @RawQuery(observedEntities = [CategoryCount::class])
+    @RawQuery(observedEntities = [Wp23CatalogHead::class, CategoryCount::class])
     fun catalogCategories(query: SupportSQLiteQuery): Flow<List<String>>
 
     // Visibility only needs names, never representative selection or counts over the catalog.
-    @Query("SELECT DISTINCT category FROM category_counts ORDER BY category")
+    @Query("SELECT DISTINCT category FROM wp23_active_categories ORDER BY category")
     fun categoryNames(): Flow<List<String>>
-    @Query("SELECT DISTINCT category FROM category_counts WHERE isAdult=1 ORDER BY category")
+    @Query("SELECT DISTINCT category FROM wp23_active_categories WHERE isAdult=1 ORDER BY category")
     fun adultCategoryNames(): Flow<List<String>>
     suspend fun liveAtOffset(source: String, offset: Int, hidden: List<String> = emptyList()): Item? =
         livePage(source, "", "", "", 1, offset, hidden).first().firstOrNull()
 
-    @RawQuery(observedEntities = [Item::class])
+    @RawQuery(observedEntities = [Wp23CatalogHead::class, Item::class])
     fun liveRows(query: SupportSQLiteQuery): Flow<List<Item>>
 
-    @RawQuery(observedEntities = [CategoryCount::class, CatalogStat::class])
+    @RawQuery(observedEntities = [Wp23CatalogHead::class, CategoryCount::class, CatalogStat::class])
     fun derivedTotal(query: SupportSQLiteQuery): Flow<Int>
 
-    @RawQuery(observedEntities = [Item::class])
+    @RawQuery(observedEntities = [Wp23CatalogHead::class, Item::class])
     fun liveTotal(query: SupportSQLiteQuery): Flow<Int>
 
-    @RawQuery(observedEntities = [Item::class, Mark::class])
+    @RawQuery(observedEntities = [Wp23CatalogHead::class, Item::class, Mark::class])
     fun liveFavoriteRows(query: SupportSQLiteQuery): Flow<List<Item>>
 
-    @RawQuery(observedEntities = [Item::class, Mark::class])
+    @RawQuery(observedEntities = [Wp23CatalogHead::class, Item::class, Mark::class])
     fun liveFavoriteTotal(query: SupportSQLiteQuery): Flow<Int>
 
     fun liveFilteredRows(query: SupportSQLiteQuery, shelf: String): Flow<List<Item>> =
@@ -286,7 +291,7 @@ interface LibraryDao : Wp19SearchDao, Wp22Dao, Wp22SeriesDao, S36HubSeriesDao {
     @RawQuery
     suspend fun livePosition(query: SupportSQLiteQuery): Int?
 
-    @RawQuery(observedEntities = [Item::class])
+    @RawQuery(observedEntities = [Wp23CatalogHead::class, Item::class])
     fun liveOrder(query: SupportSQLiteQuery): Flow<List<LiveChannelId>>
 
     fun livePage(source: String, category: String, query: String, shelf: String, limit: Int,
@@ -331,19 +336,19 @@ interface LibraryDao : Wp19SearchDao, Wp22Dao, Wp22SeriesDao, S36HubSeriesDao {
         }
     }
 
-    @Query("""SELECT * FROM items INDEXED BY sqlite_autoindex_items_1 WHERE id IN (:ids) AND kind='LIVE'
+    @Query("""SELECT * FROM wp23_active_items WHERE id IN (:ids) AND kind='LIVE'
         AND category NOT IN (:hidden) AND (:source='' OR source=:source)""")
     fun liveByIds(source: String, ids: List<String>, hidden: List<String> = emptyList()): Flow<List<Item>>
 
     @Query("""SELECT i.id,
-        (SELECT COUNT(*) FROM items p WHERE p.source=i.source AND p.kind='LIVE' AND p.rowid<=i.rowid) AS channelNumber,
+        (SELECT COUNT(*) FROM wp23_active_items p WHERE p.source=i.source AND p.kind='LIVE' AND p.rowid<=i.rowid) AS channelNumber,
         CASE WHEN i.category IN (:hidden) THEN 0 ELSE
-        (SELECT COUNT(*) FROM items p WHERE p.source=i.source AND p.kind='LIVE' AND p.rowid<=i.rowid
+        (SELECT COUNT(*) FROM wp23_active_items p WHERE p.source=i.source AND p.kind='LIVE' AND p.rowid<=i.rowid
             AND p.category NOT IN (:hidden)) END AS safeChannelNumber
-        FROM items i WHERE i.id IN (:ids) AND i.kind='LIVE' AND (:source='' OR i.source=:source)""")
+        FROM wp23_active_items i WHERE i.id IN (:ids) AND i.kind='LIVE' AND (:source='' OR i.source=:source)""")
     suspend fun providerChannelNumbers(source: String, ids: List<String>, hidden: List<String>): List<StoredChannelNumber>
 
-    @Query("""SELECT * FROM items NOT INDEXED WHERE source=:source AND kind='LIVE'
+    @Query("""SELECT * FROM wp23_active_items WHERE source=:source AND kind='LIVE'
         AND category NOT IN (:hidden) ORDER BY rowid LIMIT 1 OFFSET :offset""")
     suspend fun providerChannel(source: String, offset: Int, hidden: List<String>): Item?
 
@@ -355,8 +360,8 @@ interface LibraryDao : Wp19SearchDao, Wp22Dao, Wp22SeriesDao, S36HubSeriesDao {
     fun homeFeatures(source: String, hidden: List<String> = emptyList()): Flow<List<Item>> =
         homeFeaturesRows(source, hidden).map { rows -> rows.map(Item::displayVersion) }
 
-    @Query("""SELECT * FROM items WHERE kind='LIVE' AND category NOT IN (:hidden) AND (:source='' OR source=:source)
-        AND category=(SELECT category FROM items WHERE kind='LIVE' AND category NOT IN (:hidden)
+    @Query("""SELECT * FROM wp23_active_items WHERE kind='LIVE' AND category NOT IN (:hidden) AND (:source='' OR source=:source)
+        AND category=(SELECT category FROM wp23_active_items WHERE kind='LIVE' AND category NOT IN (:hidden)
             AND (:source='' OR source=:source) ORDER BY category,title,id LIMIT 1)
         ORDER BY title,id LIMIT 20""")
     fun firstLiveCategory(source: String, hidden: List<String> = emptyList()): Flow<List<Item>>
@@ -388,7 +393,7 @@ interface LibraryDao : Wp19SearchDao, Wp22Dao, Wp22SeriesDao, S36HubSeriesDao {
     @Upsert suspend fun collection(member: Member)
 
     @Query(
-        """SELECT DISTINCT name FROM collections JOIN items USING(id)
+        """SELECT DISTINCT name FROM collections JOIN wp23_active_items USING(id)
         WHERE category NOT IN (:hidden) AND (:source='' OR source=:source) ORDER BY name LIMIT 20"""
     )
     fun collections(source: String, hidden: List<String> = emptyList()): Flow<List<String>>
@@ -404,7 +409,7 @@ interface LibraryDao : Wp19SearchDao, Wp22Dao, Wp22SeriesDao, S36HubSeriesDao {
     fun suggestionsRows(source: String, hidden: List<String> = emptyList()): Flow<List<Item>> =
         markedCatalogRows(shelfRowsQuery(CatalogFilter(source = source, hidden = hidden), 24, "CAST(i.rating AS REAL) DESC,i.title") {
             CatalogPredicate("""$it.kind IN ('MOVIE','SERIES')
-                AND $it.category IN (SELECT j.category FROM items j JOIN marks m ON m.id=j.id WHERE m.favorite=1 OR m.position>0)
+                AND $it.category IN (SELECT j.category FROM wp23_active_items j JOIN marks m ON m.id=j.id WHERE m.favorite=1 OR m.position>0)
                 AND $it.id NOT IN (SELECT id FROM marks WHERE position>0 OR favorite=1)""")
         })
 
@@ -422,22 +427,32 @@ interface LibraryDao : Wp19SearchDao, Wp22Dao, Wp22SeriesDao, S36HubSeriesDao {
     @Upsert suspend fun wp19SaveItems(items: List<Item>)
 
     @Transaction suspend fun save(items: List<Item>) {
-        wp19SaveItems(items.map { it.wp22ProjectEpisode() })
+        wp23Identities(items.map { Wp23ContentIdentity(it.id, it.source) })
+        for (item in items) wp19SaveItems(listOf(item.wp22ProjectEpisode().copy(
+            catalogGeneration = wp23Head(item.source), catalogOrder = wp23StoredOrder(item.id) ?: wp23NextOrder())))
         items.forEach { wp19Index(it.id, it.search) }
     }
 
     @Upsert fun wp19WriteItems(items: List<Item>)
 
     @Transaction fun writeBatch(items: List<Item>) {
-        wp19WriteItems(items.map { it.wp22ProjectEpisode() })
+        wp23Identities(items.map { Wp23ContentIdentity(it.id, it.source) })
+        for (item in items) wp19WriteItems(listOf(item.wp22ProjectEpisode().copy(
+            catalogGeneration = wp23Head(item.source), catalogOrder = wp23StoredOrder(item.id) ?: wp23NextOrder())))
         items.forEach { wp19Index(it.id, it.search) }
     }
 
     @androidx.room.Update(entity = Item::class)
-    suspend fun assignVersions(rows: List<VersionAssignment>)
+    suspend fun wp23RawassignVersions(rows: List<VersionAssignment>)
+    @Transaction suspend fun assignVersions(rows: List<VersionAssignment>) {
+        wp23RawassignVersions(rows.map { it.copy(catalogGeneration = wp23GenerationForId(it.id)) })
+    }
 
     @androidx.room.Update(entity = Item::class)
-    suspend fun wp19AssignTmdb(rows: List<TmdbAssignment>)
+    suspend fun wp23Rawwp19AssignTmdb(rows: List<TmdbAssignment>)
+    @Transaction suspend fun wp19AssignTmdb(rows: List<TmdbAssignment>) {
+        wp23Rawwp19AssignTmdb(rows.map { it.copy(catalogGeneration = wp23GenerationForId(it.id)) })
+    }
 
     @Transaction suspend fun assignTmdb(rows: List<TmdbAssignment>) {
         rows.forEach { wp22Dirty(it.id) }
@@ -445,36 +460,36 @@ interface LibraryDao : Wp19SearchDao, Wp22Dao, Wp22SeriesDao, S36HubSeriesDao {
         rows.forEach { row -> wp19SearchText(row.id)?.let { wp19Index(row.id, it) } }
     }
 
-    @Query("SELECT * FROM items WHERE id IN (:ids) AND kind IN ('MOVIE','SERIES')")
+    @Query("SELECT * FROM wp23_active_items WHERE id IN (:ids) AND kind IN ('MOVIE','SERIES')")
     suspend fun versionSeeds(ids: List<String>): List<Item>
 
     // CatalogStage.read has a synchronous callback, already inside the IO import transaction.
-    @Query("SELECT * FROM items WHERE id IN (:ids)")
+    @Query("SELECT * FROM wp23_active_items WHERE id IN (:ids)")
     fun importedVersionSeeds(ids: List<String>): List<Item>
 
     @RawQuery
     suspend fun relatedVersions(query: SupportSQLiteQuery): List<Item>
 
-    @Query("""SELECT id,versionKey FROM items INDEXED BY index_items_source_id
+    @Query("""SELECT id,versionKey FROM wp23_active_items
         WHERE source=:source AND id>:cursor AND kind IN ('MOVIE','SERIES') AND isRepresentative=1
         ORDER BY id LIMIT :limit""")
     suspend fun versionMarkGroups(source: String, cursor: String, limit: Int): List<VersionMarkGroup>
 
-    @Query("SELECT m.* FROM items i JOIN marks m ON m.id=i.id WHERE i.versionKey=:key")
+    @Query("SELECT m.* FROM wp23_active_items i JOIN marks m ON m.id=i.id WHERE i.versionKey=:key")
     suspend fun versionGroupMarks(key: String): List<Mark>
 
-    @Query("SELECT id FROM items WHERE versionKey=:key")
+    @Query("SELECT id FROM wp23_active_items WHERE versionKey=:key")
     suspend fun versionGroupIds(key: String): List<String>
 
-    @Query("SELECT EXISTS(SELECT 1 FROM items WHERE id=:id)")
+    @Query("SELECT EXISTS(SELECT 1 FROM wp23_active_items WHERE id=:id)")
     suspend fun exists(id: String): Boolean
 
     @Upsert suspend fun save(mark: Mark)
 
     // Observe only playback history; catalog changes and list removals also invalidate this query.
-    @Query("""SELECT marks.* FROM marks JOIN items USING(id)
-        WHERE marks.position>0 AND (items.kind='EPISODE' OR
-            items.kind='MOVIE' AND (marks.duration<=0 OR marks.position<marks.duration*0.95))
+    @Query("""SELECT marks.* FROM marks JOIN wp23_active_items USING(id)
+        WHERE marks.position>0 AND (wp23_active_items.kind='EPISODE' OR
+            wp23_active_items.kind='MOVIE' AND (marks.duration<=0 OR marks.position<marks.duration*0.95))
         ORDER BY marks.updated DESC,marks.id""")
     fun watchNextMarks(): Flow<List<Mark>>
 
@@ -492,34 +507,34 @@ interface LibraryDao : Wp19SearchDao, Wp22Dao, Wp22SeriesDao, S36HubSeriesDao {
 
     @Query("SELECT * FROM marks WHERE id=:id") fun observeMark(id: String): Flow<Mark?>
 
-    @Query("""SELECT * FROM items WHERE parent=:id AND category NOT IN (:hidden)
-        AND NOT EXISTS(SELECT 1 FROM items s WHERE s.id=:id AND s.category IN (:hidden)) ORDER BY episodeSeason,episodeNumber,id""")
+    @Query("""SELECT * FROM wp23_active_items WHERE parent=:id AND category NOT IN (:hidden)
+        AND NOT EXISTS(SELECT 1 FROM wp23_active_items s WHERE s.id=:id AND s.category IN (:hidden)) ORDER BY episodeSeason,episodeNumber,id""")
     fun episodes(id: String, hidden: List<String> = emptyList()): Flow<List<Item>>
 
-    @Query("""SELECT * FROM items WHERE parent=:id AND category NOT IN (:hidden)
-        AND NOT EXISTS(SELECT 1 FROM items s WHERE s.id=:id AND s.category IN (:hidden)) ORDER BY episodeSeason,episodeNumber,id""")
+    @Query("""SELECT * FROM wp23_active_items WHERE parent=:id AND category NOT IN (:hidden)
+        AND NOT EXISTS(SELECT 1 FROM wp23_active_items s WHERE s.id=:id AND s.category IN (:hidden)) ORDER BY episodeSeason,episodeNumber,id""")
     suspend fun episodeSnapshot(id: String, hidden: List<String> = emptyList()): List<Item>
 
-    @Query("SELECT COALESCE(MAX(generation),0) FROM items WHERE parent=:id")
+    @Query("SELECT COALESCE(MAX(generation),0) FROM wp23_active_items WHERE parent=:id")
     suspend fun wp22EpisodeGeneration(id: String): Long
     @Query("""SELECT id,source,title,category,kind,tvgId,year,parent,providerId,tvgName,tvgGroup,
         versionKey,'' AS urlHash,CASE WHEN providerId='' THEN encryptedUrl ELSE '' END AS legacyUrl
-        FROM items WHERE parent=:id""")
+        FROM wp23_active_items WHERE parent=:id""")
     suspend fun wp22EpisodeCarry(id: String): List<CarryRow>
 
-    @Query("SELECT marks.* FROM marks JOIN items USING(id) WHERE items.parent=:id")
+    @Query("SELECT marks.* FROM marks JOIN wp23_active_items USING(id) WHERE wp23_active_items.parent=:id")
     fun episodeMarks(id: String): Flow<List<Mark>>
 
     // A bounded category projection supplies history visibility without the catalog names scan.
     // Indexed existence probes retain categoryNames' existing top-level category policy.
     @Query("""WITH watched AS (
-        SELECT i.id,i.parent,i.kind,i.category FROM marks m CROSS JOIN items i ON i.id=m.id WHERE m.position>0
+        SELECT i.id,i.parent,i.kind,i.category FROM marks m CROSS JOIN wp23_active_items i ON i.id=m.id WHERE m.position>0
         ), parents AS (SELECT DISTINCT parent FROM watched WHERE kind='EPISODE'), names AS (
         SELECT category FROM watched
-        UNION SELECT i.category FROM parents p CROSS JOIN items i ON i.id=p.parent
-        UNION SELECT ep.category FROM parents p CROSS JOIN items ep INDEXED BY index_items_parent ON ep.parent=p.parent
+        UNION SELECT i.category FROM parents p CROSS JOIN wp23_active_items i ON i.id=p.parent
+        UNION SELECT ep.category FROM parents p CROSS JOIN wp23_active_items ep ON ep.parent=p.parent
         ) SELECT category FROM names n WHERE EXISTS(
-            SELECT 1 FROM items i INDEXED BY index_items_kind_category_title
+            SELECT 1 FROM wp23_active_items i
             WHERE i.kind IN ('LIVE','MOVIE','SERIES') AND i.category=n.category)""")
     fun continueWatchingCategories(): Flow<List<String>>
 
@@ -527,18 +542,18 @@ interface LibraryDao : Wp19SearchDao, Wp22Dao, Wp22SeriesDao, S36HubSeriesDao {
     // resumable backfill batch commits. Observing the state also refreshes phase changes.
     @Query("""WITH history AS (
         SELECT CASE WHEN ep.kind='EPISODE' THEN ep.parent ELSE ep.id END AS cardId, MAX(m.updated) AS activity
-        FROM marks m CROSS JOIN items ep ON ep.id=m.id WHERE ep.category NOT IN (:hidden) AND m.position>0 AND
+        FROM marks m CROSS JOIN wp23_active_items ep ON ep.id=m.id WHERE ep.category NOT IN (:hidden) AND m.position>0 AND
             (ep.kind='EPISODE' OR ep.kind='MOVIE' AND (m.duration<=0 OR m.position<m.duration*0.95))
         GROUP BY cardId
         ), candidates AS (
         SELECT i.id,CASE WHEN COALESCE(i.versionKey,'')='' OR EXISTS(
-            SELECT 1 FROM version_backfill_state b WHERE b.id=1
+            SELECT 1 FROM version_backfill_state b WHERE b.id=1 AND i.catalogGeneration=0
             AND (b.phase IN ('normalize','resolve') OR (b.phase='apply' AND i.id>b.cursor)))
             THEN i.id ELSE i.versionKey END AS cardKey,
             i.versionRank,i.isRepresentative,i.versionKey!='' AS hasVersion,MAX(h.activity) AS activity
-        FROM history h CROSS JOIN items i ON i.id=h.cardId
+        FROM history h CROSS JOIN wp23_active_items i ON i.id=h.cardId
         WHERE i.category NOT IN (:hidden) AND (:source='' OR i.source=:source) AND i.kind IN ('MOVIE','SERIES')
-        AND (i.kind!='SERIES' OR EXISTS(SELECT 1 FROM items ep INDEXED BY index_items_parent
+        AND (i.kind!='SERIES' OR EXISTS(SELECT 1 FROM wp23_active_items ep
             LEFT JOIN marks m ON m.id=ep.id WHERE ep.parent=i.id AND ep.category NOT IN (:hidden)
             AND (m.id IS NULL OR m.duration<=0 OR m.position<m.duration*0.90)))
         GROUP BY i.id
@@ -549,30 +564,37 @@ interface LibraryDao : Wp19SearchDao, Wp22Dao, Wp22SeriesDao, S36HubSeriesDao {
         SELECT c.id,a.lastActivity FROM activity a CROSS JOIN candidates c ON c.cardKey=a.cardKey
         WHERE c.cardKey=c.id OR c.isRepresentative=1 OR (c.hasVersion AND c.versionRank=a.bestRank)
         ORDER BY a.lastActivity DESC,c.id LIMIT 24
-        ) SELECT items.* FROM selected CROSS JOIN items ON items.id=selected.id
-        ORDER BY selected.lastActivity DESC,items.id""")
+        ) SELECT wp23_active_items.* FROM selected CROSS JOIN wp23_active_items ON wp23_active_items.id=selected.id
+        ORDER BY selected.lastActivity DESC,wp23_active_items.id""")
     fun continueWatchingRows(source: String, hidden: List<String> = emptyList()): Flow<List<Item>>
 
     fun continueWatching(source: String, hidden: List<String> = emptyList()): Flow<List<Item>> =
         continueWatchingRows(source, hidden).map { rows -> rows.map(Item::displayVersion) }
 
-    @Query("DELETE FROM items WHERE parent=:id AND generation!=:token")
+    @Query("DELETE FROM items WHERE catalogGeneration=COALESCE((SELECT generation FROM catalog_heads WHERE source=items.source),0) AND parent=:id AND generation!=:token")
     suspend fun pruneEpisodes(id: String, token: Long)
 
-    @Query("DELETE FROM items WHERE source=:id AND parent='' AND generation != :generation")
+    @Query("DELETE FROM items WHERE catalogGeneration=COALESCE((SELECT generation FROM catalog_heads WHERE source=items.source),0) AND source=:id AND parent='' AND generation != :generation")
     suspend fun prune(id: String, generation: Long)
 
     @Query(
-        "DELETE FROM items WHERE source=:id AND parent!='' AND parent NOT IN (SELECT id FROM items WHERE source=:id AND parent='')"
+        "DELETE FROM items WHERE catalogGeneration=COALESCE((SELECT generation FROM catalog_heads WHERE source=items.source),0) AND source=:id AND parent!='' AND parent NOT IN (SELECT id FROM wp23_active_items WHERE source=:id AND parent='')"
     )
     suspend fun orphans(id: String)
 
-    @Query("DELETE FROM items WHERE source=:id AND generation!=:generation")
+    @Query("DELETE FROM items WHERE catalogGeneration=COALESCE((SELECT generation FROM catalog_heads WHERE source=items.source),0) AND source=:id AND generation!=:generation")
     suspend fun prunePlaylist(id: String, generation: Long)
 
-    @Query("DELETE FROM sources WHERE id=:id") suspend fun deleteSource(id: String)
+    @Query("DELETE FROM sources WHERE id=:id") suspend fun wp23DeleteSource(id: String)
+    @Transaction suspend fun deleteSource(id: String) {
+        wp23DeleteIdentitySource(id)
+        wp23DeleteDerivedSource(id)
+        wp23DeleteCategorySource(id)
+        wp23DeleteStatSource(id)
+        wp23DeleteSource(id)
+    }
 
-    @Query("SELECT COUNT(*) FROM items WHERE source=:source") suspend fun count(source: String): Int
+    @Query("SELECT COUNT(*) FROM wp23_active_items WHERE source=:source") suspend fun count(source: String): Int
 
     fun browseRows(
         source: String,
@@ -633,16 +655,28 @@ interface LibraryDao : Wp19SearchDao, Wp22Dao, Wp22SeriesDao, S36HubSeriesDao {
             CatalogFilter(source, kind, category, query, shelf, year, genre, language, minRating, hidden,
                 derived = catalogReady(source).first(), searchGram = if (query.isNotEmpty() && wp19SearchReady().first()) wp19SelectiveGram(query) else null), id))
 
-    @Query("SELECT * FROM items WHERE id=:id")
+    @Query("SELECT * FROM wp23_active_items WHERE id=:id")
     suspend fun item(id: String): Item?
 
-    @Query("""SELECT id, source, title, kind, search, year, category FROM items WHERE source=:source
+    @Query("SELECT * FROM items WHERE id=:id AND NOT EXISTS(SELECT 1 FROM catalog_generations g WHERE g.generation=items.catalogGeneration AND g.published=0) ORDER BY catalogGeneration DESC LIMIT 1")
+    suspend fun wp23RetiredItem(id: String): Item?
+
+    @Query("""SELECT i.id,i.source,i.title,i.category,i.kind,i.tvgId,i.year,i.parent,i.providerId,i.tvgName,i.tvgGroup,
+        i.versionKey,'' AS urlHash,CASE WHEN :legacy=1 THEN i.encryptedUrl ELSE '' END AS legacyUrl
+        FROM items i WHERE i.source=:source AND NOT EXISTS(SELECT 1 FROM wp23_active_items a WHERE a.id=i.id)
+        AND NOT EXISTS(SELECT 1 FROM catalog_generations g WHERE g.generation=i.catalogGeneration AND g.published=0)
+        AND NOT EXISTS(SELECT 1 FROM items n WHERE n.id=i.id AND n.catalogGeneration>i.catalogGeneration
+            AND NOT EXISTS(SELECT 1 FROM catalog_generations g WHERE g.generation=n.catalogGeneration AND g.published=0))""")
+    suspend fun wp23RetiredCarryRows(source: String, legacy: Boolean = false): List<CarryRow>
+
+
+    @Query("""SELECT id, source, title, kind, search, year, category FROM wp23_active_items WHERE source=:source
         AND kind=:kind AND category NOT IN (:hidden) AND (:generation<0 OR generation=:generation)""")
     suspend fun versionCandidates(source: String, kind: String, hidden: List<String> = emptyList(), generation: Long = -1): List<VersionCandidate>
 
-    @Query("""SELECT * FROM items WHERE versionKey=:key AND NOT EXISTS(
-        SELECT 1 FROM version_backfill_state b WHERE b.id=1
-        AND (b.phase IN ('normalize','resolve') OR (b.phase='apply' AND items.id>b.cursor))) ORDER BY versionRank""")
+    @Query("""SELECT * FROM wp23_active_items WHERE versionKey=:key AND NOT EXISTS(
+        SELECT 1 FROM version_backfill_state b WHERE b.id=1 AND wp23_active_items.catalogGeneration=0
+        AND (b.phase IN ('normalize','resolve') OR (b.phase='apply' AND wp23_active_items.id>b.cursor))) ORDER BY versionRank""")
     suspend fun versionRows(key: String): List<Item>
 
     fun categories(kind: String, source: String, hidden: List<String> = emptyList()): Flow<List<String>> = withCatalog(source) { ready ->
@@ -676,13 +710,16 @@ internal interface RestoreDao {
 
 // Durable aliases also let the TV provider reconcile its external rows after a process restart.
 @Entity(tableName = "item_redirects", indices = [Index("newId")], foreignKeys = [ForeignKey(
-    entity = Item::class, parentColumns = ["id"], childColumns = ["newId"], onDelete = ForeignKey.CASCADE)])
+    entity = Wp23ContentIdentity::class, parentColumns = ["id"], childColumns = ["newId"], onDelete = ForeignKey.CASCADE)])
 data class ItemRedirect(@PrimaryKey val oldId: String, val newId: String)
 
 @Database(
     entities =
         [
             Source::class,
+            Wp23ContentIdentity::class,
+            Wp23CatalogHead::class,
+            Wp23GenerationState::class,
             Item::class,
             Mark::class,
             Feed::class,
@@ -705,7 +742,8 @@ data class ItemRedirect(@PrimaryKey val oldId: String, val newId: String)
             Wp22Dirty::class,
             Wp22ProjectionState::class,
         ],
-    version = 16,
+    views = [Wp23ActiveItem::class, Wp23ActiveCategory::class, Wp23ActiveStat::class, Wp23ActiveDerived::class],
+    version = 17,
     exportSchema = true,
     autoMigrations =
         [
@@ -723,6 +761,10 @@ abstract class LibraryDb : RoomDatabase() {
     abstract fun derived(): CatalogDerivedDao
 
     companion object {
+        val MIGRATION_16_17 = object : Migration(16, 17) {
+            override fun migrate(db: SupportSQLiteDatabase) = wp23Migrate(db)
+        }
+
         val MIGRATION_15_16 = object : Migration(15, 16) {
             override fun migrate(db: SupportSQLiteDatabase) {
                 StartupPerf.measure("migration_15_16") {
@@ -833,7 +875,7 @@ abstract class LibraryDb : RoomDatabase() {
         }
 
         private val migrations: Array<Migration> = arrayOf(MIGRATION_7_8, MIGRATION_8_9, MIGRATION_9_10,
-            MIGRATION_10_11, MIGRATION_11_12, MIGRATION_12_13, MIGRATION_13_14, MIGRATION_14_15, MIGRATION_15_16)
+            MIGRATION_10_11, MIGRATION_11_12, MIGRATION_12_13, MIGRATION_13_14, MIGRATION_14_15, MIGRATION_15_16, MIGRATION_16_17)
 
         fun build(context: android.content.Context): LibraryDb =
             androidx.room.Room.databaseBuilder(context.applicationContext, LibraryDb::class.java, "lumenara.db")
